@@ -126,8 +126,22 @@ and `plugins/`. Deeper files load first, then shallower files override matching
 settings; root `config.yaml` has highest priority. This is currently based on
 directory depth, not a separate core-versus-plugin priority rule.
 
-The example describes the current interfaces. Offline Wi-Fi provisioning for
-current PiOS still needs updating. Partitioning is optional and is not in `basic_pi`.
+The example describes the current interfaces. Partitioning is optional and is not in `basic_pi`.
+
+Select the `wifi` orchestration to configure wireless networking. For PiOS Trixie
+images and SD cards, it saves a NetworkManager connection, sets the Wi-Fi country,
+and enables the saved radio state. The Pi connects automatically when it boots;
+no separate first-boot setup script or Raspberry Pi Imager customization is needed.
+This uses the target OS's `nmcli --offline`, which does not contact a running
+NetworkManager service. See the [NetworkManager offline command documentation](https://networkmanager.dev/docs/api/latest/nmcli.html).
+
+Set `network.wifi_country` and `network.wifi_ssid` in YAML, or enter the SSID when
+prompted. An omitted or empty `wifi_password` prompts securely; use `null` for an
+open network, or leave the password prompt empty. Password-protected connections
+use WPA Personal. The saved credentials are in
+`/etc/NetworkManager/system-connections/os-config-wifi.nmconnection`, readable only
+by root. Rerunning `wifi` replaces that profile. On a running Pi, `wifi` applies
+the connection immediately through `raspi-config`.
 
 ### Finalizing a Prepared Image
 

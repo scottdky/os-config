@@ -15,7 +15,7 @@ region:
 network:
   ssh: true
   wifi_country: "US"  # Used only if network.wifi is selected separately.
-  # Wi-Fi credentials are prompted for when that operation is selected.
+  # The wifi orchestration prompts for credentials and saves them for boot on images.
 
 packages:
   apt:

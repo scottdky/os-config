@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SSH operation stub for enabling/disabling SSH on target systems.
+"""SSH and Wi-Fi configuration for target systems.
 
 Additional info (multi-line): This module provides an Operation class that
 follows the same operation-pipeline pattern as `hostname.py`. It resolves
@@ -20,12 +20,17 @@ Usage:
 """
 import sys
 import shlex
+import configparser
+import io
+import re
+import uuid
 from pathlib import Path
 from typing import Any
 
 # pylint: disable=wrong-import-position
 sys.path.append(str(Path(__file__).resolve().parents[1])) # PROJECT_ROOT
-from lib.managers import BaseManager
+from lib.managers import BaseManager, CommandResult
+from lib.cmdline import Cmdline
 from lib.operations import OperationBase, OperationLogRecord, OperationPipeline
 # pylint: enable=wrong-import-position
 
@@ -214,10 +219,13 @@ class SSHOperation(OperationBase):
 class WiFiOperation(OperationBase):
     """Operation class for configuring Wi-Fi on the target.
 
-    Sets the Wi-Fi country code and optionally configures an SSID and password.
+    Sets the Wi-Fi country and connection, saving them for boot on offline images.
     """
 
     WIFI = 'wifi'
+    CONNECTION_PATH = '/etc/NetworkManager/system-connections/os-config-wifi.nmconnection'
+    NM_STATE_PATH = '/var/lib/NetworkManager/NetworkManager.state'
+    COUNTRY_PATH = '/etc/modprobe.d/os-config-wifi.conf'
     REQUIRED_CONFIGS = {
         'wifi_country': {
             'type': 'str',
@@ -228,8 +236,8 @@ class WiFiOperation(OperationBase):
             'prompt': 'Enter Wi-Fi SSID (press Enter to keep default: {default})',
         },
         'wifi_password': {
-            'type': 'password',
-            'prompt': 'Enter Wi-Fi Password (leave empty for none): ',
+            'type': 'str',
+            'prompt': 'Enter Wi-Fi password (leave empty for an open network): ',
         }
     }
 
@@ -249,22 +257,38 @@ class WiFiOperation(OperationBase):
         if 'wifi_ssid' in configsToPrompt:
             currSsid = WiFiOperation.get_current_wifi_ssid(mgr)
             prompt = self.REQUIRED_CONFIGS['wifi_ssid']['prompt']
-            ans = self._prompt_text_value(prompt, currSsid).strip()
+            ans = self._prompt_text_value(prompt, currSsid)
             results['wifi_ssid'] = ans if ans else currSsid
 
         if 'wifi_password' in configsToPrompt:
             prompt = self.REQUIRED_CONFIGS['wifi_password']['prompt']
             import getpass
-            ans = getpass.getpass(prompt).strip()
+            ans = getpass.getpass(prompt)
             results['wifi_password'] = ans
 
         return results
 
+    def validate_config_values(self, allConfigs: dict[str, Any]) -> None:
+        """A blank password is valid for an open network."""
+        country = allConfigs.get('wifi_country')
+        ssid = allConfigs.get('wifi_ssid')
+        password = allConfigs.get('wifi_password')
+        if not isinstance(country, str) or not re.fullmatch(r'[A-Za-z]{2}', country.strip()):
+            raise ValueError('wifi_country must be a two-letter country code, such as US or GB.')
+        if not isinstance(ssid, str) or not 1 <= len(ssid.encode('utf-8')) <= 32:
+            raise ValueError('wifi_ssid must contain between 1 and 32 UTF-8 bytes.')
+        if password is not None and not isinstance(password, str):
+            raise ValueError('wifi_password must be a quoted string, or null for an open network.')
+        if password and not (8 <= len(password.encode('utf-8')) <= 63 or
+                             re.fullmatch(r'[0-9A-Fa-f]{64}', password)):
+            raise ValueError('wifi_password must be 8–63 bytes or a 64-digit hexadecimal WPA key.')
+
     def apply(self, mgr: BaseManager, configs: dict[str, Any]) -> OperationLogRecord:
         """Apply Wi-Fi changes."""
-        country = str(configs.get('wifi_country', ''))
-        ssid = str(configs.get('wifi_ssid', ''))
-        password = str(configs.get('wifi_password', ''))
+        self.validate_config_values(configs)
+        country = configs['wifi_country'].strip().upper()
+        ssid = configs['wifi_ssid']
+        password = configs.get('wifi_password') or ''
 
         oldCountry = WiFiOperation.get_current_wifi_country(mgr)
         oldState = f"Country: {oldCountry}"
@@ -278,12 +302,10 @@ class WiFiOperation(OperationBase):
         isRaspi = mgr.is_raspi_os()
 
         if isImage and isRaspi:
-            # Check for wpa_supplicant conf on boot drive
-            bootDir = '/boot/firmware' if mgr.exists('/boot/firmware') else '/boot'
-            wpaConf = f"{bootDir}/wpa_supplicant.conf"
-            res = mgr.run(f"grep '^country=' {wpaConf}", sudo=True)
-            if res.returnCode == 0 and res.stdout.strip():
-                return res.stdout.strip().split('=')[1].strip()
+            cmdline = mgr.read_file(mgr.get_boot_file_path('cmdline.txt'), sudo=True)
+            for token in cmdline.split():
+                if token.startswith('cfg80211.ieee80211_regdom='):
+                    return token.split('=', 1)[1]
             return ''
         elif not isImage and isRaspi:
             res = mgr.run('raspi-config nonint get_wifi_country', sudo=True)
@@ -297,20 +319,111 @@ class WiFiOperation(OperationBase):
                 return res.stdout.strip().split()[1].replace(':', '')
             return ''
         else:
-            # Debian Image - usually not managed without boot provisioning or proper NM setup
-            # Just read from WPA if exists
-            res = mgr.run('grep "^country=" /etc/wpa_supplicant/wpa_supplicant.conf', sudo=True)
-            if res.returnCode == 0 and res.stdout.strip():
-                return res.stdout.strip().split('=')[1].strip()
+            if mgr.exists(WiFiOperation.COUNTRY_PATH):
+                content = mgr.read_file(WiFiOperation.COUNTRY_PATH, sudo=True)
+                match = re.search(r'\bieee80211_regdom=([A-Z]{2})\b', content)
+                if match:
+                    return match.group(1)
             return ''
 
     @staticmethod
     def get_current_wifi_ssid(mgr: BaseManager) -> str:
         """Attempt to get current Wi-Fi SSID (best-effort)."""
+        # An offline image has no active wireless connection to query.
+        if mgr.is_os_image():
+            return ''
         res = mgr.run('iwgetid -r', sudo=False)
         if res.returnCode == 0:
             return res.stdout.strip()
         return ''
+
+    @staticmethod
+    def _write_if_changed(mgr: BaseManager, path: str, content: str) -> bool:
+        if mgr.exists(path) and mgr.read_file(path, sudo=True) == content:
+            return False
+        mgr.write_file(path, content, sudo=True)
+        if mgr.read_file(path, sudo=True) != content:
+            raise RuntimeError(f'Failed to write Wi-Fi settings to {path}.')
+        return True
+
+    @staticmethod
+    def _run_credentials(mgr: BaseManager, command: str, password: str, context: str) -> CommandResult:
+        """Report command failures without including credentials or profile contents."""
+        result = mgr.run(command, sudo=True)
+        if result.returnCode != 0:
+            detail = result.stderr.strip() or 'No diagnostic output.'
+            if password:
+                detail = detail.replace(password, '<redacted>').replace(shlex.quote(password), '<redacted>')
+            raise RuntimeError(f'{context} (exit {result.returnCode}): {detail}')
+        return result
+
+    @staticmethod
+    def _configure_image(mgr: BaseManager, country: str, ssid: str, password: str) -> bool:
+        """Save a NetworkManager profile and boot settings without using radio hardware."""
+        available = mgr.run('command -v nmcli', sudo=True)
+        if available.returnCode != 0:
+            raise RuntimeError('Wi-Fi image setup requires NetworkManager (nmcli) in the target OS. '
+                               'Raspberry Pi OS Trixie Lite includes it.')
+        mgr.run_or_raise(
+            f"grep -q '^{country}[[:space:]]' /usr/share/zoneinfo/iso3166.tab",
+            sudo=True, errorPrefix=f'Cannot validate Wi-Fi country {country} in the target OS')
+
+        # Offline nmcli formats and escapes the connection without contacting
+        # NetworkManager. A stable UUID avoids creating a new profile on each run.
+        args = ['nmcli', '--offline', 'connection', 'add', 'type', 'wifi',
+                'con-name', 'os-config-wifi', 'ssid', ssid,
+                'connection.uuid', str(uuid.uuid5(uuid.NAMESPACE_URL, 'os-config/wifi/' + ssid)),
+                'connection.autoconnect', 'yes', 'wifi.mode', 'infrastructure',
+                'ipv4.method', 'auto', 'ipv6.method', 'auto']
+        if password:
+            args += ['wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', password]
+        result = WiFiOperation._run_credentials(
+            mgr, shlex.join(args), password, 'Failed to generate NetworkManager Wi-Fi profile')
+        if not result.stdout.strip():
+            raise RuntimeError('nmcli returned an empty Wi-Fi profile.')
+
+        # NetworkManager requires root-only access to profiles containing secrets.
+        mgr.run_or_raise('install -d -m 700 /etc/NetworkManager/system-connections', sudo=True)
+        path = WiFiOperation.CONNECTION_PATH
+        if mgr.exists(path):
+            mgr.run_or_raise(f'chmod 600 {path}', sudo=True)
+        changed = WiFiOperation._write_if_changed(mgr, path, result.stdout)
+        mgr.run_or_raise(f'chown root:root {path} && chmod 600 {path}', sudo=True)
+
+        if mgr.is_raspi_os():
+            path = mgr.get_boot_file_path('cmdline.txt')
+            content = mgr.read_file(path, sudo=True)
+            if not content.strip():
+                raise RuntimeError(f'Cannot read boot command line from {path}.')
+            cmdline = Cmdline(content)
+            for token in cmdline.find('cfg80211.ieee80211_regdom='):
+                cmdline.remove(token)
+            cmdline.add(f'cfg80211.ieee80211_regdom={country}')
+            changed |= WiFiOperation._write_if_changed(mgr, path, cmdline.contents() + '\n')
+        else:
+            changed |= WiFiOperation._write_if_changed(
+                mgr, WiFiOperation.COUNTRY_PATH, f'options cfg80211 ieee80211_regdom={country}\n')
+
+        # Save the same radio state that raspi-config enables on a running Pi.
+        # Only target files are changed; no rfkill/iw/systemctl command is run.
+        state = configparser.ConfigParser(interpolation=None)
+        state.optionxform = str
+        if mgr.exists(WiFiOperation.NM_STATE_PATH):
+            state.read_string(mgr.read_file(WiFiOperation.NM_STATE_PATH, sudo=True))
+        if not state.has_section('main'):
+            state.add_section('main')
+        state['main']['NetworkingEnabled'] = 'true'
+        state['main']['WirelessEnabled'] = 'true'
+        content = io.StringIO()
+        state.write(content, space_around_delimiters=False)
+        changed |= WiFiOperation._write_if_changed(mgr, WiFiOperation.NM_STATE_PATH, content.getvalue())
+        unblocked = mgr.run_or_raise(
+            'for path in /var/lib/systemd/rfkill/*:wlan; do '
+            '[ -f "$path" ] || continue; '
+            'if [ "$(cat "$path")" != 0 ]; then '
+            'printf "0\\n" > "$path" || exit 1; printf "%s\\n" "$path"; fi; done',
+            sudo=True, errorPrefix='Failed to clear saved Wi-Fi radio blocks')
+        return changed or bool(unblocked.stdout.strip())
 
     @staticmethod
     def set_wifi(mgr: BaseManager, country: str, ssid: str, password: str, oldState: str) -> OperationLogRecord:
@@ -321,34 +434,8 @@ class WiFiOperation(OperationBase):
         isRaspi = mgr.is_raspi_os()
 
         try:
-            if isImage and isRaspi:
-                # Write to /boot/wpa_supplicant.conf for Pi auto-provisioning
-                bootDir = '/boot/firmware' if mgr.exists('/boot/firmware') else '/boot'
-                confPath = f"{bootDir}/wpa_supplicant.conf"
-
-                content = f"ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=netdev\\nupdate_config=1\\ncountry={country}\\n"
-                if ssid:
-                    content += f"\\nnetwork={{\\n    ssid=\"{ssid}\"\\n"
-                    if password:
-                        content += f"    psk=\"{password}\"\\n"
-                    else:
-                        content += "    key_mgmt=NONE\\n"
-                    content += "}\\n"
-
-                mgr.run_or_raise(f"printf '%b' {shlex.quote(content)} > {confPath}", sudo=True, errorPrefix='Failed to create wpa_supplicant.conf')
-                changed = True
-
-            elif isImage and not isRaspi:
-                # Debian image - Use NetworkManager pre-provisioning
-                if ssid:
-                    connPath = f"/etc/NetworkManager/system-connections/{ssid}.nmconnection"
-                    content = f"[connection]\\nid={ssid}\\ntype=wifi\\n\\n[wifi]\\nssid={ssid}\\n"
-                    if password:
-                        content += f"\\n[wifi-security]\\nkey-mgmt=wpa-psk\\npsk={password}\\n"
-
-                    mgr.run_or_raise(f"printf '%b' {shlex.quote(content)} > {connPath}", sudo=True, errorPrefix='Failed to create nmconnection')
-                    mgr.run_or_raise(f"chmod 600 {connPath}", sudo=True, errorPrefix='Failed to set nmconnection permissions')
-                    changed = True
+            if isImage:
+                changed = WiFiOperation._configure_image(mgr, country, ssid, password)
 
             elif not isImage and isRaspi:
                 # Live Pi
@@ -357,7 +444,7 @@ class WiFiOperation(OperationBase):
                     changed = True
                 if ssid:
                     cmd = f"raspi-config nonint do_wifi_ssid_passphrase {shlex.quote(ssid)} {shlex.quote(password)}"
-                    mgr.run_or_raise(cmd, sudo=True, errorPrefix='Failed to set Pi Wi-Fi credentials')
+                    WiFiOperation._run_credentials(mgr, cmd, password, 'Failed to set Pi Wi-Fi credentials')
                     changed = True
 
             elif not isImage and not isRaspi:
@@ -370,15 +457,19 @@ class WiFiOperation(OperationBase):
                         cmd = f"nmcli device wifi connect {shlex.quote(ssid)} password {shlex.quote(password)}"
                     else:
                         cmd = f"nmcli device wifi connect {shlex.quote(ssid)}"
-                    mgr.run_or_raise(cmd, sudo=True, errorPrefix='Failed to set Debian Wi-Fi credentials')
+                    WiFiOperation._run_credentials(mgr, cmd, password, 'Failed to set Debian Wi-Fi credentials')
                     changed = True
 
         except Exception as e:
             errors.append(str(e))
             print(f"Error configuring Wi-Fi: {e}")
+            return OperationLogRecord(WiFiOperation.WIFI, changed, oldState, oldState, errors, fatal=True)
 
         newCountry = WiFiOperation.get_current_wifi_country(mgr)
         newState = f"Country: {newCountry}, SSID: {ssid}"
+        if isImage:
+            print(f"Wi-Fi {'saved' if changed else 'already configured'} for {ssid!r}; "
+                  'the target will connect when it boots.')
 
         return OperationLogRecord(WiFiOperation.WIFI, changed, oldState, newState, errors)
 

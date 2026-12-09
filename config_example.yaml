@@ -18,8 +18,8 @@ network:
   ssh: true  # true enables SSH; false disables it.
   wifi_country: "US"
   wifi_ssid: ""      # Prompt for your network name if network.wifi is selected.
-  wifi_password: ""  # Prompt for the Wi-Fi password if network.wifi is selected.
-  # For offline PiOS images, configure Wi-Fi with Raspberry Pi Imager.
+  wifi_password: ""  # Prompt securely; null selects an open network without a password.
+  # The wifi orchestration saves the connection for the Pi's next boot.
 
 packages:
   # OS packages to install with apt.

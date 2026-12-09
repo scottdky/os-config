@@ -1,6 +1,60 @@
 import pytest
+import shlex
+import subprocess
+from pathlib import Path
 from core.network import SSHOperation, WiFiOperation
 from lib.managers.base import CommandResult
+
+
+PROFILE = '''[connection]
+id=os-config-wifi
+uuid=6ee2f8cb-c252-533c-8d74-56275ca326ad
+type=wifi
+
+[wifi]
+mode=infrastructure
+ssid=TestNetwork
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=TestPassword
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+'''
+
+
+@pytest.fixture
+def wifi_image(mock_manager):
+    """Stage image files; only the rfkill file-editing loop runs in a temp directory."""
+    mock_manager.is_os_image = lambda: True
+    mock_manager.is_raspi_os = lambda: True
+    mock_manager.write_file('/boot/firmware/cmdline.txt',
+                            'console=serial0,115200 root=PARTUUID=abc-02 rw rootwait '
+                            'cfg80211.ieee80211_regdom=GB quiet\n')
+    mock_manager.nmcli_result = CommandResult(PROFILE, '', 0)
+    original_run = mock_manager.run
+
+    def run(command, sudo=False):
+        if command in mock_manager.mock_run_results:
+            mock_manager.run_history.append((command, sudo))
+            return mock_manager.mock_run_results[command]
+        if command.startswith('nmcli --offline '):
+            mock_manager.run_history.append((command, sudo))
+            return mock_manager.nmcli_result
+        if command.startswith('for path in /var/lib/systemd/rfkill/'):
+            mock_manager.run_history.append((command, sudo))
+            script = command.replace('/var/lib/systemd/rfkill/',
+                                     mock_manager._resolve_path('/var/lib/systemd/rfkill/'))
+            result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, check=False)
+            return CommandResult(result.stdout, result.stderr, result.returncode)
+        return original_run(command, sudo)
+
+    mock_manager.run = run
+    return mock_manager
 
 def test_ssh_operation_image_raspi(mock_manager):
     mock_manager.is_os_image = lambda: True
@@ -53,19 +107,12 @@ def test_ssh_operation_disable(mock_manager):
     assert record.changed is True
     assert any(cmd for cmd, _ in mock_manager.run_history if 'rm -f /boot/firmware/ssh' in cmd)
 
-def test_wifi_operation_image_raspi(mock_manager):
-    mock_manager.is_os_image = lambda: True
-    mock_manager.is_raspi_os = lambda: True
-
-    mock_manager.exists = lambda path: path == '/boot/firmware'
-
-    original_run = mock_manager.run
-    def mock_run(cmd, sudo=False):
-        if cmd.startswith('grep '):
-            return CommandResult("", "", 1) # Return failure so it thinks no country yet
-        return original_run(cmd, sudo)
-    mock_manager.run = mock_run
-
+def test_wifi_operation_image_raspi(wifi_image):
+    mock_manager = wifi_image
+    mock_manager.write_file('/var/lib/systemd/rfkill/platform-wifi:wlan', '1\n')
+    mock_manager.write_file('/var/lib/systemd/rfkill/platform-bt:bluetooth', '1\n')
+    mock_manager.write_file(WiFiOperation.NM_STATE_PATH,
+                           '[main]\nNetworkingEnabled=false\nWirelessEnabled=false\nWWANEnabled=false\n')
     op = WiFiOperation()
     configs = {
         "wifi_country": "US",
@@ -75,13 +122,23 @@ def test_wifi_operation_image_raspi(mock_manager):
 
     record = op.apply(mock_manager, configs)
     assert record.changed is True
-
-    # We should see printf used to create wpa_supplicant.conf
-    printf_cmd = next((cmd for cmd, _ in mock_manager.run_history if 'printf' in cmd and 'wpa_supplicant.conf' in cmd), None)
-    assert printf_cmd is not None
-    assert 'country=US' in printf_cmd
-    assert 'ssid="TestNetwork"' in printf_cmd
-    assert 'psk="TestPassword"' in printf_cmd
+    assert not record.errors
+    assert mock_manager.read_file(WiFiOperation.CONNECTION_PATH) == PROFILE
+    assert Path(mock_manager._resolve_path(WiFiOperation.CONNECTION_PATH)).stat().st_mode & 0o777 == 0o600
+    assert mock_manager.read_file('/boot/firmware/cmdline.txt') == (
+        'console=serial0,115200 root=PARTUUID=abc-02 rw rootwait quiet cfg80211.ieee80211_regdom=US\n')
+    state = mock_manager.read_file(WiFiOperation.NM_STATE_PATH)
+    assert 'NetworkingEnabled=true' in state
+    assert 'WirelessEnabled=true' in state
+    assert 'WWANEnabled=false' in state
+    assert mock_manager.read_file('/var/lib/systemd/rfkill/platform-wifi:wlan') == '0\n'
+    assert mock_manager.read_file('/var/lib/systemd/rfkill/platform-bt:bluetooth') == '1\n'
+    history = [cmd for cmd, _ in mock_manager.run_history]
+    assert f'chown root:root {WiFiOperation.CONNECTION_PATH} && chmod 600 {WiFiOperation.CONNECTION_PATH}' in history
+    assert not any('wpa_supplicant.conf' in cmd or cmd.startswith(('iw ', 'rfkill ', 'systemctl ', 'raspi-config '))
+                   for cmd in history)
+    assert 'TestPassword' not in str(record)
+    assert op.apply(mock_manager, configs).changed is False
 
 @pytest.mark.parametrize("is_image,is_raspi", [(True, True), (True, False), (False, True), (False, False)])
 def test_network_ssh_four_states(is_image, is_raspi, mock_manager):
@@ -113,7 +170,8 @@ def test_network_ssh_four_states(is_image, is_raspi, mock_manager):
         assert 'systemctl enable --now ssh' in history
 
 @pytest.mark.parametrize("is_image,is_raspi", [(True, True), (True, False), (False, True), (False, False)])
-def test_network_wifi_four_states(is_image, is_raspi, mock_manager):
+def test_network_wifi_four_states(is_image, is_raspi, wifi_image):
+    mock_manager = wifi_image
     mock_manager.is_os_image = lambda: is_image
     mock_manager.is_raspi_os = lambda: is_raspi
 
@@ -129,13 +187,15 @@ def test_network_wifi_four_states(is_image, is_raspi, mock_manager):
     mock_manager.run = mock_run
 
     op = WiFiOperation()
-    op.apply(mock_manager, {"wifi_country": "US", "wifi_ssid": "Test-Network", "wifi_password": "supersecret"})
+    record = op.apply(mock_manager, {"wifi_country": "US", "wifi_ssid": "Test-Network", "wifi_password": "supersecret"})
+    assert not record.errors
     history = [cmd for cmd, _ in mock_manager.run_history]
 
-    if is_image and is_raspi:
-        assert any('printf' in cmd and '/boot/firmware/wpa_supplicant.conf' in cmd for cmd in history)
-    elif is_image and not is_raspi:
-        assert any('printf' in cmd and '/etc/NetworkManager/system-connections/Test-Network.nmconnection' in cmd for cmd in history)
+    if is_image:
+        assert any(cmd.startswith('nmcli --offline connection add ') for cmd in history)
+        assert mock_manager.read_file(WiFiOperation.CONNECTION_PATH) == PROFILE
+        if not is_raspi:
+            assert mock_manager.read_file(WiFiOperation.COUNTRY_PATH) == 'options cfg80211 ieee80211_regdom=US\n'
     elif is_raspi:
         assert 'raspi-config nonint do_wifi_country US' in history
         assert 'raspi-config nonint do_wifi_ssid_passphrase Test-Network supersecret' in history
@@ -143,3 +203,85 @@ def test_network_wifi_four_states(is_image, is_raspi, mock_manager):
         assert 'iw reg set US' in history
         assert 'nmcli device wifi connect Test-Network password supersecret' in history
 
+
+def test_wifi_preserves_special_characters(wifi_image):
+    ssid = "  café's / wifi;$HOME  "
+    password = " a'b\\c;$HOME `word` "
+    record = WiFiOperation().apply(wifi_image, {
+        'wifi_country': 'us', 'wifi_ssid': ssid, 'wifi_password': password})
+    assert not record.errors
+    command = next(cmd for cmd, _ in wifi_image.run_history if cmd.startswith('nmcli --offline '))
+    args = shlex.split(command)
+    assert args[args.index('ssid') + 1] == ssid
+    assert args[args.index('wifi-sec.psk') + 1] == password
+    assert password not in str(record)
+
+
+@pytest.mark.parametrize('password', ['', None])
+def test_wifi_open_network(wifi_image, password):
+    wifi_image.nmcli_result = CommandResult(PROFILE.replace(
+        '[wifi-security]\nkey-mgmt=wpa-psk\npsk=TestPassword\n\n', ''), '', 0)
+    record = WiFiOperation().apply(wifi_image, {
+        'wifi_country': 'US', 'wifi_ssid': 'OpenNetwork', 'wifi_password': password})
+    assert not record.errors
+    command = next(cmd for cmd, _ in wifi_image.run_history if cmd.startswith('nmcli --offline '))
+    assert 'wifi-sec' not in command
+    assert '[wifi-security]' not in wifi_image.read_file(WiFiOperation.CONNECTION_PATH)
+
+
+def test_wifi_prompt_preserves_spaces_and_accepts_open_network(wifi_image, monkeypatch):
+    monkeypatch.setattr('builtins.input', lambda prompt: ' My Network ')
+    monkeypatch.setattr('getpass.getpass', lambda prompt: ' my password ')
+    op = WiFiOperation()
+    values = op.prompt_missing_values(wifi_image, {'wifi_ssid': '', 'wifi_password': ''}, {})
+    assert values == {'wifi_ssid': ' My Network ', 'wifi_password': ' my password '}
+    assert not any(cmd.startswith('iwgetid') for cmd, _ in wifi_image.run_history)
+    monkeypatch.setattr('lib.config.load_config', lambda module: {
+        'wifi_country': 'US', 'wifi_ssid': 'OpenNetwork', 'wifi_password': ''})
+    monkeypatch.setattr('getpass.getpass', lambda prompt: '')
+    assert op.gather_config(wifi_image)['wifi_password'] == ''
+
+
+def test_wifi_image_missing_nmcli_is_clear_failure(wifi_image):
+    wifi_image.mock_run_results['command -v nmcli'] = CommandResult('', '', 1)
+    record = WiFiOperation().apply(wifi_image, {
+        'wifi_country': 'US', 'wifi_ssid': 'TestNetwork', 'wifi_password': 'TestPassword'})
+    assert record.fatal
+    assert not record.changed
+    assert 'requires NetworkManager (nmcli) in the target OS' in record.errors[0]
+    assert not wifi_image.exists(WiFiOperation.CONNECTION_PATH)
+
+
+def test_wifi_profile_failure_preserves_previous_settings_and_hides_password(wifi_image, capsys):
+    wifi_image.write_file(WiFiOperation.CONNECTION_PATH, PROFILE)
+    password = 'supersecret'
+    wifi_image.nmcli_result = CommandResult('', f'Invalid psk {password}', 2)
+    record = WiFiOperation().apply(wifi_image, {
+        'wifi_country': 'US', 'wifi_ssid': 'OtherNetwork', 'wifi_password': password})
+    assert record.fatal
+    assert not record.changed
+    assert 'Failed to generate NetworkManager Wi-Fi profile (exit 2)' in record.errors[0]
+    assert password not in str(record) + capsys.readouterr().out
+    assert wifi_image.read_file(WiFiOperation.CONNECTION_PATH) == PROFILE
+    assert WiFiOperation.get_current_wifi_country(wifi_image) == 'GB'
+
+
+def test_wifi_image_detects_failed_write(wifi_image, monkeypatch):
+    monkeypatch.setattr(wifi_image, 'write_file', lambda *args, **kwargs: None)
+    record = WiFiOperation().apply(wifi_image, {
+        'wifi_country': 'US', 'wifi_ssid': 'TestNetwork', 'wifi_password': 'TestPassword'})
+    assert record.fatal
+    assert 'Failed to write Wi-Fi settings' in record.errors[0]
+
+
+@pytest.mark.parametrize('field,value', [
+    ('wifi_country', 'USA'), ('wifi_country', 'U;'),
+    ('wifi_ssid', ''), ('wifi_ssid', 'é' * 17), ('wifi_password', 12345678),
+    ('wifi_password', 'short'), ('wifi_password', 'x' * 64),
+])
+def test_wifi_invalid_config_rejected_before_changes(wifi_image, field, value):
+    configs = {'wifi_country': 'US', 'wifi_ssid': 'TestNetwork', 'wifi_password': 'TestPassword'}
+    configs[field] = value
+    with pytest.raises(ValueError, match=field):
+        WiFiOperation().apply(wifi_image, configs)
+    assert not wifi_image.exists(WiFiOperation.CONNECTION_PATH)
