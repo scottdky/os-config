@@ -22,7 +22,7 @@ bind_system_dirs() {
 verify_mount_target() {
     local targetPath="$1"
     local label="$2"
-    if ! findmnt -T "$targetPath" >/dev/null 2>&1; then
+    if ! findmnt --mountpoint "$targetPath" >/dev/null 2>&1; then
         echo "$label mount verification failed for $targetPath"
         return 1
     fi

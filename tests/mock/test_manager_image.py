@@ -186,7 +186,12 @@ def test_loop_device_found(mock_image_manager, monkeypatch):
     mock_image_manager.imagePath = imagePath
 
     mockLosetup = "/dev/loop0: []: (/home/user/test.img)\n"
-    mockMounts = "/dev/loop0p1 /tmp/test/boot vfat rw 0 0\n/dev/loop0p2 /tmp/test ext4 rw 0 0\n"
+    mockMounts = (
+        "/dev/loop0p1 /tmp/test/boot/firmware vfat rw 0 0\n"
+        "/dev/loop0p3 /tmp/test/home ext4 rw 0 0\n"
+        "/dev/loop0p4 /tmp/test/data ext4 rw 0 0\n"
+        "/dev/loop0p2 /tmp/test ext4 rw 0 0\n"
+    )
 
     monkeypatch.setattr(mock_image_manager, 'run_local', lambda cmd, sudo=False: CommandResult(mockLosetup, '', 0))
     monkeypatch.setattr('lib.managers.image.os.path.exists', lambda p: True)

@@ -1,12 +1,8 @@
-# Complete reference for the current core operations (plugins are deferred).
-# Copy this file to config.yaml in the project root, then customize it.
-# config_example.yaml itself is not loaded by the installer.
-#
-# YAML supports comments starting with #. Indentation uses spaces, not tabs.
-# Settings describe HOW an operation runs; orchestrations below choose WHAT runs.
-# Only the recipe selected in install.py is executed, not every recipe here.
-# Missing required values or empty strings prompt; null is not a prompt marker.
-# Lists replace inherited lists; mappings merge with matching inherited keys.
+# Reference for all core operations. Copy to config.yaml and customize.
+# The installer loads config.yaml, not this example file.
+# Only the selected orchestration recipe runs.
+# Empty strings prompt for required values; null does not.
+# Lists replace inherited lists; mappings merge with inherited settings.
 
 hostname:
   hostname: ""  # Prompt; Enter keeps the current hostname. Example: "workshop-pi".
@@ -19,17 +15,14 @@ region:
   locale: "en_US.UTF-8"       # Other examples: "en_GB.UTF-8", "fr_FR.UTF-8".
 
 network:
-  ssh: true  # true enables SSH; false disables it. This is a scalar, not a map.
+  ssh: true  # true enables SSH; false disables it.
   wifi_country: "US"
   wifi_ssid: ""      # Prompt for your network name if network.wifi is selected.
   wifi_password: ""  # Prompt for the Wi-Fi password if network.wifi is selected.
-  # All Wi-Fi settings belong directly under network, not under a wifi subkey.
-  # Offline Wi-Fi provisioning needs updating for current PiOS. Until then,
-  # provision Wi-Fi with Raspberry Pi Imager or configure it on the running Pi.
+  # For offline PiOS images, configure Wi-Fi with Raspberry Pi Imager.
 
 packages:
-  # apt installs OS packages. This includes the old bash_util.apps/tool packages.
-  # Installing a package and configuring its files are separate operations.
+  # OS packages to install with apt.
   apt:
     - avahi-daemon
     - avahi-utils
@@ -56,17 +49,13 @@ packages:
   pip: []
 
 custom_files:
-  # Each entry replaces ONE whole target file; it does not append or merge.
-  # Sources may be your own files anywhere on the installer computer, including
-  # repository resources. local_source is not a path inside the target Pi.
-  # Prefer absolute source paths; relative paths use the installer's working dir.
-  # Use either content (inline text) OR local_source (an individual text file).
-  # mode is a quoted octal permission string: "0644" readable, "0755" executable.
-  # Directory-tree copying and configurable file ownership are not supported.
+  # Each entry replaces a whole text file on the Pi.
+  # Use content for inline text or local_source for a file on this computer.
+  # Relative source paths start at the installer's working directory.
+  # mode: "0644" for readable files, "0755" for executable scripts.
+  # Directory copying and file ownership settings are not supported.
   files:
-    # Generic replacement for the old aliases and cdargs Bash configuration.
-    # This requires pi's .bashrc to source ~/.bash_aliases (the usual PiOS setup).
-    # It replaces .bash_aliases, so include any aliases you want to retain here.
+    # PiOS loads these aliases from pi's .bashrc. Include any aliases to retain.
     - target: /home/pi/.bash_aliases
       content: |
         alias ll='ls -alF'
@@ -142,7 +131,7 @@ rtc:
   sdapin: 22
   sclpin: 23
   # Omit device to select it interactively; omit addr to use its default address.
-  # Chrony and hwclock setup are part of rtc.rtc; there is no setup_chrony switch.
+  # Also configures Chrony and hwclock.
 
 splashscreen:
   image_path: ""  # Prompt for a local PNG, e.g. /absolute/path/to/splash.png.
@@ -159,42 +148,35 @@ mount_usb: {}  # No settings; select the exact operation name "Mount USB Service
 readonly: {}   # No settings; offline only. Apply after all other customization.
 
 partition:
-  # Reference only: partition execution still needs fixes before use.
-  # Settings live under partition, although the operation is named core.partition.
-  # Running this operation also disables PiOS automatic partition expansion and
-  # creates the deployment hold marker, even when both lists below are empty.
-  # New partitions need explicit preparation sizes on both images and SD cards.
-  # After creating all partitions, setup stages expansion of the LAST partition.
-  # It must be ext4. Expansion waits until finalize_image removes the hold marker.
-  image_expand_mb: 0  # Add this many MB to an .img file; does not expand an SD card.
-  # Replace [] with a list, for example:
-  # resize_partitions:
-  #   - mount: /          # Identify by mount, label, OR partition_num.
-  #     size_mb: 2000     # Add MB to the last existing partition for preparation.
-  #   - label: data      # Alternative to mount; use only one identifier per entry.
-  #     size_mb: 0       # Keep its preparation size; reserve full expansion for deployment.
-  #   - partition_num: 2 # Alternative explicit partition number.
-  #     size_mb: 2000
-  # The entries above illustrate alternatives, not a layout to apply unchanged.
+  # Offline images/cards only. Holds automatic expansion until finalize_image
+  # removes /etc/os-config/hold-deployment. The next boot expands the final
+  # partition to fill the card; that partition must use ext4.
+  image_expand_mb: 0  # Extra image capacity, added on each run; ignored for cards.
+  # Only the last existing partition can grow. size_mb is the amount to add;
+  # 0 keeps its current size. Identify it by mount, label, or partition_num.
   resize_partitions: []
-  # Replace [] with a list, for example (ensure the image has enough free space):
-  # add_partitions:
-  #   - label: home      # Filesystem label; the new mount point will be /home.
+  # resize_partitions:
+  #   - mount: /          # Alternatively: label: rootfs, or partition_num: 2.
   #     size_mb: 2000
-  #     fs: ext4         # Use ext4 for the final partition, which will be expanded.
-  #     copy_source: /home  # Optional directory on the target to copy into it.
-  #   - label: data
-  #     size_mb: 1000    # Initial preparation size; 0/missing sizes are rejected.
-  #     fs: ext4
+
+  # Create /home before /data, using positive sizes in MB.
+  # For the example below, set image_expand_mb to 3200 with no root resize.
+  # Replace the empty list with these entries to enable partition creation.
   add_partitions: []
+  # image_expand_mb: 3200 # make room for the new partitions.
+  # add_partitions:
+  #   - label: home      # Mounted at /home; data is mounted at /data.
+  #     size_mb: 2000
+  #     fs: ext4
+  #     copy_source: /home  # Preserve home files; requires rsync on this computer.
+  #   - label: data
+  #     size_mb: 1000
+  #     fs: ext4
 
 orchestrations:
-  # These recipes and the inherited finalize_image recipe cover all core operations.
-  # finalize_image is defined in core/config.yaml; it removes the deployment hold
-  # marker from the captured image and needs no configuration settings.
-  # Select ONE recipe per installer run. To combine recipes, put their module
-  # entries into one recipe; list partition work first and read-only setup last.
-  # Recipe names are arbitrary; module and operation names must match the code.
+  # Select one recipe in install.py. Entries run in the order listed.
+  # In a combined recipe, put partition work first and read-only setup last.
+  # The built-in finalize_image recipe removes the deployment hold marker.
 
   # Overrides the built-in recipe; keeps the existing pi account name.
   basic_pi:
@@ -231,8 +213,7 @@ orchestrations:
     mount_usb: ["Mount USB Service"]
 
   partitions:
-    # Run before preparation boots, even when keeping the stock partition layout.
-    # Stages deployment expansion of /data, otherwise /home, otherwise /.
+    # Run before preparation boots, even when keeping the existing layout.
     core: [partition]
 
   read_only:

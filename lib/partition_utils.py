@@ -6,12 +6,27 @@ Requires `run_local()` available on the provided manager instance for host-side 
 import json
 import logging
 import re
+import shlex
 from contextlib import contextmanager
 from typing import Any, Generator
 
 from lib.managers.image import BaseImageManager, ImageFileManager, SDCardManager
+from lib.fstab import Fstab
 
 logger = logging.getLogger(__name__)
+
+def _run_local(mgr: BaseImageManager, command: str, allowedCodes: tuple[int, ...] = (0,)) -> str:
+    """Run a host-side partition command, stopping on an unsuccessful exit status."""
+    result = mgr.run_local(command, sudo=True)
+    if result.returnCode not in allowedCodes:
+        raise RuntimeError(f'{command} failed: {result.stderr}')
+    return result.stdout.strip()
+
+
+def partition_device_path(device: str, partitionNumber: int) -> str:
+    """Build a partition path for loop, MMC, NVMe, or USB/SATA disks."""
+    separator = 'p' if device[-1].isdigit() else ''
+    return f'{device}{separator}{partitionNumber}'
 
 def _get_target_path(mgr: BaseImageManager) -> str:
     if isinstance(mgr, ImageFileManager):
@@ -28,8 +43,20 @@ def target_block_device(mgr: BaseImageManager) -> Generator[str, None, None]:
     if isinstance(mgr, SDCardManager):
         yield targetPath
         return
+
+    # Reuse the image's mounted loop device. A temporary loop device's names
+    # cease to be usable when that device is detached.
+    mountedRoot = mgr.run_local(
+        f'findmnt -n -o SOURCE --mountpoint {shlex.quote(mgr.mountPath)}', sudo=True,
+    )
+    if mountedRoot.returnCode == 0:
+        diskName = _run_local(mgr, f'lsblk -n -o PKNAME {shlex.quote(mountedRoot.stdout.strip())}')
+        if not diskName:
+            raise RuntimeError('Could not determine the mounted image disk.')
+        yield f'/dev/{diskName}'
+        return
         
-    res = mgr.run_local(f"losetup -P -f --show {targetPath}", sudo=True)
+    res = mgr.run_local(f"losetup -P -f --show {shlex.quote(targetPath)}", sudo=True)
     if res.returnCode != 0:
         raise RuntimeError(f"Failed to attach image to loop device: {res.stderr}")
     
@@ -46,7 +73,7 @@ def expand_image_file(mgr: ImageFileManager, additional_mb: int) -> None:
         return
         
     targetPath = _get_target_path(mgr)
-    cmd = f"truncate -s +{additional_mb}M {targetPath}"
+    cmd = f"truncate -s +{additional_mb}M {shlex.quote(targetPath)}"
     res = mgr.run_local(cmd, sudo=True)
     if res.returnCode != 0:
         raise RuntimeError(f"Failed to expand image file: {res.stderr}")
@@ -57,7 +84,7 @@ def get_partitions(mgr: BaseImageManager) -> list[dict[str, Any]]:
         res = mgr.run_local('udevadm settle', sudo=True)
         if res.returnCode != 0:
             raise RuntimeError(f'Failed to wait for partition metadata: {res.stderr}')
-        cmd = f"lsblk -J -b -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL,TYPE,MOUNTPOINT {device}"
+        cmd = f"lsblk -J -b -o NAME,SIZE,FSTYPE,LABEL,UUID,PARTUUID,PARTLABEL,TYPE,MOUNTPOINT {shlex.quote(device)}"
         res = mgr.run_local(cmd, sudo=True)
         if res.returnCode != 0:
             raise RuntimeError(f"Failed to read partition info: {res.stderr}")
@@ -70,12 +97,9 @@ def get_partitions(mgr: BaseImageManager) -> list[dict[str, Any]]:
         return []
 
 def get_free_space(mgr: BaseImageManager, device: str) -> dict[str, str]:
-    res = mgr.run_local(f"parted -sm {device} unit MB print free | tail -1", sudo=True)
-    if res.returnCode != 0:
-        raise RuntimeError(f"Failed to read parted print free: {res.stderr}")
-    
-    parts = res.stdout.strip().split(':')
-    if len(parts) >= 4 and 'free' in res.stdout.lower():
+    output = _run_local(mgr, f'parted -sm {shlex.quote(device)} unit MB print free')
+    parts = output.splitlines()[-1].rstrip(';').split(':')
+    if len(parts) >= 5 and parts[4] == 'free':
         return {'start': parts[1], 'end': parts[2], 'size': parts[3]}
     return {}
 
@@ -86,7 +110,8 @@ def resolve_partition_num(mgr: BaseImageManager, identifier: dict) -> int:
         
     if 'mount' in identifier:
         mountpoint = identifier['mount']
-        res = mgr.run(f"findmnt -n -o SOURCE {mountpoint}", sudo=True)
+        targetMount = f"{mgr.mountPath}/{mountpoint.lstrip('/')}"
+        res = mgr.run_local(f'findmnt -n -o SOURCE --mountpoint {shlex.quote(targetMount)}', sudo=True)
         if res.returnCode == 0 and res.stdout.strip():
             src_dev = res.stdout.strip()
             match = re.search(r'p?(\d+)$', src_dev)
@@ -142,25 +167,23 @@ def add_partition(mgr: BaseImageManager, label: str, size_mb: int = 0, fs: str =
         start = free_space['start']
         if size_mb > 0:
             start_num = float(start.replace('MB', ''))
-            stop = f"{int(start_num + size_mb)}MB"
+            stop = f"{start_num + size_mb:g}MB"
         else:
             stop = free_space['end']
 
-        part_cmd = f"parted -s {device} mkpart primary {fs} {start} {stop}"
-        res = mgr.run_local(part_cmd, sudo=True)
-        if res.returnCode != 0:
-            raise RuntimeError(f"Failed to create partition: {res.stderr}")
+        part_cmd = f"parted -s {shlex.quote(device)} mkpart primary {shlex.quote(fs)} {start} {stop}"
+        _run_local(mgr, part_cmd)
             
-        mgr.run_local("udevadm settle", sudo=True)
+        _run_local(mgr, 'udevadm settle')
         
-        res = mgr.run_local(f"parted -sm {device} print | tail -1", sudo=True)
-        part_num = res.stdout.strip().split(':')[0]
-        partition_path = f"{device}p{part_num}" if "loop" in device else f"{device}{part_num}"
+        output = _run_local(mgr, f'parted -sm {shlex.quote(device)} unit MB print')
+        part_num = max(int(line.split(':')[0]) for line in output.splitlines() if line.split(':')[0].isdigit())
+        partition_path = partition_device_path(device, part_num)
 
         if fs == 'f2fs':
-            mgr.run_local(f"mkfs.f2fs -f -l {label} {partition_path}", sudo=True)
+            _run_local(mgr, f'mkfs.f2fs -f -l {shlex.quote(label)} {shlex.quote(partition_path)}')
         else:
-            mgr.run_local(f"mkfs.ext4 -F -L {label} {partition_path}", sudo=True)
+            _run_local(mgr, f'mkfs.ext4 -F -L {shlex.quote(label)} {shlex.quote(partition_path)}')
             
         return partition_path
 
@@ -171,27 +194,99 @@ def expand_partition(mgr: BaseImageManager, partition_number: int, size_mb: int 
     with target_block_device(mgr) as device:
         if size_mb > 0:
             # Get current end size and add size_mb
-            res = mgr.run_local(f"parted -sm {device} print", sudo=True)
-            current_end = "0MB"
-            for line in res.stdout.splitlines():
+            output = _run_local(mgr, f'parted -sm {shlex.quote(device)} unit MB print')
+            current_end = None
+            for line in output.splitlines():
                 if line.startswith(f"{partition_number}:"):
                     current_end = line.split(':')[2]
                     break
             
-            end_num = float(current_end.replace('MB', '').replace('kB', ''))
+            if current_end is None:
+                raise ValueError(f'Partition {partition_number} was not found on {device}.')
+            end_num = float(current_end.removesuffix('MB'))
             new_end = end_num + size_mb
-            res = mgr.run_local(f"parted -s {device} resizepart {partition_number} {int(new_end)}MB", sudo=True)
+            res = mgr.run_local(f"parted -s {shlex.quote(device)} resizepart {partition_number} {new_end:g}MB", sudo=True)
         else:
             res = mgr.run_local(f"parted -s {device} resizepart {partition_number} 100%", sudo=True)
             
         if res.returnCode != 0:
             raise RuntimeError(f"Failed to expand partition {partition_number}: {res.stderr}")
         
-        mgr.run_local("udevadm settle", sudo=True)
+        _run_local(mgr, 'udevadm settle')
         
-        partition_path = f"{device}p{partition_number}" if "loop" in device else f"{device}{partition_number}"
+        partition_path = partition_device_path(device, partition_number)
         
-        mgr.run_local(f"e2fsck -p -f {partition_path}", sudo=True)
+        # e2fsck status 1 means errors were corrected successfully.
+        _run_local(mgr, f'e2fsck -p -f {shlex.quote(partition_path)}', allowedCodes=(0, 1))
         res3 = mgr.run_local(f"resize2fs {partition_path}", sudo=True)
         if res3.returnCode != 0:
             raise RuntimeError(f"Failed to resize filesystem on {partition_path}: {res3.stderr}")
+
+
+def find_partition_device(partitions: list[dict[str, Any]], source: str) -> str:
+    """Resolve an fstab source using only partitions on the selected image/card.
+
+    Args:
+        partitions (list): Metadata returned by get_partitions.
+        source (str): Device path, LABEL, UUID, or PARTUUID from fstab.
+
+    Returns:
+        str: The current host device path.
+    """
+    for partition in partitions:
+        devicePath = f"/dev/{partition['name']}"
+        if source == devicePath or any(
+            source == f'{tag}={partition.get(field)}'
+            for tag, field in (('LABEL', 'label'), ('UUID', 'uuid'), ('PARTUUID', 'partuuid'))
+        ):
+            return devicePath
+    raise ValueError(f'Partition {source} was not found on the selected image/card.')
+
+
+def mount_data_partitions(mgr: BaseImageManager) -> None:
+    """Mount configured home/data partitions for offline edits, using the target fstab.
+
+    Mount commands run on the host. No additional chroot runtime binds are needed.
+
+    Args:
+        mgr (BaseImageManager): Open image/card manager with QEMU already configured.
+    """
+    fstab = Fstab()
+    fstab.load(mgr)
+    entries = [line.parts for line in fstab.lines if line.parts and line.parts['mount'] in ('/home', '/data')]
+    if not entries:
+        return
+    partitions = get_partitions(mgr)
+    for entry in entries:
+        devicePath = find_partition_device(partitions, entry['device'])
+        mountPath = f"{mgr.mountPath}{entry['mount']}"
+        result = mgr.run_local(f'findmnt -n -o SOURCE --mountpoint {shlex.quote(mountPath)}', sudo=True)
+        if result.returnCode == 0:
+            if result.stdout.strip() != devicePath:
+                raise RuntimeError(f'{mountPath} is already mounted from a different partition.')
+            continue
+        _run_local(mgr, f'mkdir -p {shlex.quote(mountPath)}')
+        _run_local(mgr, f'mount -o rw {shlex.quote(devicePath)} {shlex.quote(mountPath)}')
+
+
+def copy_partition_contents(mgr: BaseImageManager, devicePath: str, label: str, source: str) -> None:
+    """Copy target files to a new partition before it covers the original directory.
+
+    Host rsync preserves ownership, hard links, ACLs, and extended attributes.
+    A copy failure stops preparation; the temporary mount is always released.
+
+    Args:
+        mgr (BaseImageManager): Open target manager.
+        devicePath (str): Current host device for the new partition.
+        label (str): Partition label, used to name the temporary mount directory.
+        source (str): Source directory inside the target OS.
+    """
+    sourcePath = f"{mgr.mountPath}/{source.lstrip('/')}"
+    temporaryPath = f'{mgr.mountPath}/mnt/tmp_migrate_{label}'
+    _run_local(mgr, f'mkdir -p {shlex.quote(temporaryPath)}')
+    _run_local(mgr, f'mount {shlex.quote(devicePath)} {shlex.quote(temporaryPath)}')
+    try:
+        _run_local(mgr, f'rsync -aHAX --numeric-ids {shlex.quote(sourcePath + "/")} {shlex.quote(temporaryPath + "/")}')
+    finally:
+        _run_local(mgr, f'umount {shlex.quote(temporaryPath)}')
+    _run_local(mgr, f'rmdir {shlex.quote(temporaryPath)}')

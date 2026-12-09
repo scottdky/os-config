@@ -37,9 +37,12 @@ class BaseImageManager(BaseManager):
             raise RuntimeError(f"Sudo validation failed: {sudoCheckResult.stderr}")
 
     def __enter__(self) -> "BaseImageManager":
+        from lib.partition_utils import mount_data_partitions
+
         self._validate_target()
         self._perform_mount()
         self._setup_qemu()
+        mount_data_partitions(self)
         return self
 
     def is_os_image(self) -> bool:
@@ -284,14 +287,19 @@ class BaseImageManager(BaseManager):
     @contextmanager
     def temporarily_unmounted(self):
         """Temporarily tears down chroot + loop bindings for low-level disk operations."""
+        from lib.partition_utils import mount_data_partitions
+
         # Unwind the ld.so.preload hack first
         self._undo_ldpreload_hack()
-        self._perform_unmount(forceUnmount=True)
+        result = self._perform_unmount(forceUnmount=True)
+        if result.returnCode != 0 or self._is_mount_active():
+            raise RuntimeError(f'Cannot change partitions while the target remains mounted: {result.stderr}')
         try:
             yield
         finally:
             self._perform_mount()
             self._setup_qemu()
+            mount_data_partitions(self)
 
     def close(self) -> None:
         if self.keepMounted:
@@ -321,7 +329,7 @@ class BaseImageManager(BaseManager):
         self._mountedByUs = {'root': False}
 
     def _is_mount_active(self) -> bool:
-        _, _, code = self.run_local(f'findmnt -T {shlex.quote(self.mountPath)}', sudo=True)
+        _, _, code = self.run_local(f'findmnt --mountpoint {shlex.quote(self.mountPath)}', sudo=True)
         return code == 0
 
     def __exit__(self, exc_type: type | None, exc_val: BaseException | None,
@@ -502,15 +510,10 @@ class ImageFileManager(BaseImageManager):
                         if len(fields) < 2:
                             continue
                         sourceDev = fields[0]
-                        isExactLoop = (sourceDev == loopDev)
-                        isLoopPartition = (
-                            sourceDev.startswith(f"{loopDev}p") and
-                            sourceDev[len(loopDev) + 1:].isdigit()
-                        )
-                        if isExactLoop or isLoopPartition:
-                            mountpoint = fields[1]
-                            if not mountpoint.endswith('/boot'):
-                                return mountpoint
+                        # PiOS root is partition 2; boot/home/data mounts must
+                        # never be mistaken for the root of an existing image.
+                        if sourceDev == f'{loopDev}p2':
+                            return fields[1]
 
             return None
         except Exception as e:
@@ -740,7 +743,7 @@ class SDCardManager(BaseImageManager):
                     if fstype in ['vfat', 'fat32', 'fat16']:
                         result['boot'] = f"/dev/{partName}"
                         result['boot_mountpoint'] = mountpoint
-                    elif fstype == 'ext4':
+                    elif fstype == 'ext4' and 'root' not in result:
                         result['root'] = f"/dev/{partName}"
                         result['root_mountpoint'] = mountpoint
         return result

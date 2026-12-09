@@ -23,6 +23,10 @@ from lib.partition_utils import (
     add_partition,
     resolve_partition_num,
     get_last_partition,
+    get_partitions,
+    find_partition_device,
+    copy_partition_contents,
+    mount_data_partitions,
     is_last_partition,
     check_partition_exists
 )
@@ -122,11 +126,10 @@ class PartitionOperation(OperationBase):
                     size_mb = p.get('size_mb', 0)
                     fs = p.get('fs', 'ext4')
 
-                    device_path = add_partition(mgr, label, size_mb=size_mb, fs=fs)
+                    add_partition(mgr, label, size_mb=size_mb, fs=fs)
 
                     new_partitions.append({
                         "label": label,
-                        "device_path": device_path,
                         "fs": fs,
                         "copy_source": p.get('copy_source')
                     })
@@ -143,28 +146,22 @@ class PartitionOperation(OperationBase):
         # -----------------------------------------------------
         # PHASE 2: Filesystem Integration (Remounted)
         # -----------------------------------------------------
-        changed |= install_expansion_service(mgr, targetPartitionNum)
         if not new_partitions:
-            return OperationLogRecord(self.name, changed, errors=logs)
+            changed |= install_expansion_service(mgr, targetPartitionNum)
+            return OperationLogRecord(self.name, changed, currentState='\n'.join(logs))
 
         fstab = Fstab()
         fstab.load(mgr)
+        # Remounting can assign a different loop number from partition creation.
+        partitions = get_partitions(mgr)
 
         for p in new_partitions:
             label = p["label"]
 
             # Step A: Data copying for special locations (like /home)
             if p["copy_source"]:
-                src = p["copy_source"]
-                tmp_mount = f"/mnt/tmp_migrate_{label}"
-                mgr.run(f"mkdir -p {tmp_mount}", sudo=True)
-                mgr.run(f"mount LABEL={label} {tmp_mount} || mount {p['device_path']} {tmp_mount}", sudo=True)
-
-                rsync_result = mgr.run(f"rsync -a {src}/ {tmp_mount}/", sudo=True)
-                if rsync_result.returnCode != 0:
-                    logs.append(f"Warning: rsync failed copying {src} to {label} partition")
-
-                mgr.run(f"umount {tmp_mount}", sudo=True)
+                devicePath = find_partition_device(partitions, f'LABEL={label}')
+                copy_partition_contents(mgr, devicePath, label, p['copy_source'])
 
             # Step B: Register in /etc/fstab
             # Ensure it's not already in fstab from a previous broken run
@@ -173,10 +170,11 @@ class PartitionOperation(OperationBase):
                 new_line = f"LABEL={label}\t/{label}\t{p['fs']}\tdefaults,noatime\t0\t2"
                 fstab.lines.append(FstabLine(new_line))
 
-        if new_partitions:
-            fstab.save(mgr)
+        fstab.save(mgr)
+        mount_data_partitions(mgr)
+        changed |= install_expansion_service(mgr, targetPartitionNum)
 
-        return OperationLogRecord(self.name, changed, errors=logs)
+        return OperationLogRecord(self.name, changed, currentState='\n'.join(logs))
 
 
 if __name__ == '__main__':

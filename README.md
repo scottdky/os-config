@@ -57,8 +57,8 @@ and `plugins/`. Deeper files load first, then shallower files override matching
 settings; root `config.yaml` has highest priority. This is currently based on
 directory depth, not a separate core-versus-plugin priority rule.
 
-The example describes the current interfaces. Partition execution and offline
-Wi-Fi provisioning for current PiOS still need fixes; neither is in `basic_pi`.
+The example describes the current interfaces. Offline Wi-Fi provisioning for
+current PiOS still needs updating. Partitioning is optional and is not in `basic_pi`.
 
 ### Finalizing a Prepared Image
 
@@ -95,6 +95,22 @@ layout: empty partition lists still perform this preparation. New partitions
 require a positive `size_mb`; a resize entry with `size_mb: 0` leaves the existing
 partition unchanged during preparation on both images and SD cards. Positive
 resize amounts still add the requested preparation space.
+
+When creating a separate `/home`, set `copy_source: /home` to preserve the
+existing user files. Setup copies those files before mounting the new partition
+at `/home`, so subsequent operations edit the new partition. The image/card
+manager also mounts `/home` and `/data` from the target's fstab when reopening
+the target. Labels and UUIDs are resolved within that image/card, not globally
+across other attached disks. The original source directory remains underneath
+the new mount; setup does not delete it.
+
+Partition mounting and copying run on the host, using `mount`, `findmnt`,
+`lsblk`, and `rsync`. Install `rsync` on the preparation computer when using
+`copy_source`. These commands use the host's existing device information and
+keep the current minimal chroot profile; they need no additional `/proc`,
+`/sys`, or `/run` binds. Mock tests cover copying followed by later edits,
+reopening, device selection, resizing, and unmount failures. Actual image/SD
+mounting and the complete Pi boot sequence still need integration testing.
 
 After partition creation, setup selects the final partition in the supported
 `/`, `/home`, `/data` order and installs `os-config-expand.service`. The final

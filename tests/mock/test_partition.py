@@ -1,17 +1,31 @@
 import pytest
 from contextlib import contextmanager
 import json
+from pathlib import Path
+import shlex
+import shutil
 from unittest.mock import Mock
 from core.deployment import DEPLOYMENT_HOLD_PATH
 from core.partition import PartitionOperation
 from lib.managers.base import CommandResult
+from lib.partition_utils import get_partitions
 
 
 @pytest.fixture(autouse=True)
 def mock_expansion_dependencies(mock_manager, monkeypatch):
     """Keep partition discovery and package/system commands away from the host."""
     monkeypatch.setattr('core.partition.get_last_partition', lambda mgr: (2, {'fstype': 'ext4'}))
-    monkeypatch.setattr(mock_manager, 'run_local', Mock(return_value=CommandResult('', '', 0)))
+    mock_manager.mountPath = mock_manager.tmp_path
+    mock_manager._mountedByUs = {}
+    partitions = [
+        {'name': 'loop7p2', 'fstype': 'ext4', 'label': 'rootfs'},
+        {'name': 'loop7p3', 'fstype': 'ext4', 'label': 'home'},
+        {'name': 'loop7p4', 'fstype': 'ext4', 'label': 'data'},
+    ]
+    monkeypatch.setattr('core.partition.get_partitions', lambda mgr: partitions)
+    monkeypatch.setattr('lib.partition_utils.get_partitions', lambda mgr: partitions)
+    monkeypatch.setattr(mock_manager, 'run_local',
+                        lambda cmd, sudo=False: CommandResult('', '', 1 if cmd.startswith('findmnt ') else 0))
     monkeypatch.setattr(mock_manager, 'install_pkg', Mock(return_value=False))
 
 @pytest.mark.parametrize('targetKind', ['image', 'sdcard'])
@@ -141,6 +155,7 @@ def test_expansion_target_is_selected_after_all_partitions_are_created(mock_mana
     monkeypatch.setattr(cp, 'add_partition', add_partition)
     monkeypatch.setattr(cp, 'check_partition_exists', lambda mgr, label: False)
     monkeypatch.setattr(cp, 'get_last_partition', partitionUtils.get_last_partition)
+    monkeypatch.setattr(cp, 'get_partitions', lambda mgr: partitions)
     monkeypatch.setattr(partitionUtils, 'get_partitions', lambda mgr: partitions)
     mock_manager.write_file('/boot/firmware/cmdline.txt', 'console=tty1 rootwait resize\n')
     mock_manager.write_file('/etc/fstab', '')
@@ -178,6 +193,9 @@ def test_unsupported_final_filesystem_is_reported_during_preparation(mock_manage
 def test_partition_metadata_waits_for_newly_attached_device(mock_manager, monkeypatch):
     import lib.partition_utils as partitionUtils
 
+    # The autouse fixture replaces this lookup for operation tests.
+    monkeypatch.setattr(partitionUtils, 'get_partitions', get_partitions)
+
     events = []
     partitions = [{'name': 'loop0p2', 'fstype': 'ext4'}]
 
@@ -198,3 +216,55 @@ def test_partition_metadata_waits_for_newly_attached_device(mock_manager, monkey
 
     assert partitionUtils.get_partitions(mock_manager) == partitions
     assert events == ['attach', 'udevadm', 'lsblk', 'detach']
+
+
+def test_later_home_edits_reach_new_partition_and_survive_reopening(mock_manager, monkeypatch):
+    """Simulate mounts with directory links so actual file writes exercise the workflow."""
+    import core.partition as cp
+
+    rootPath = Path(mock_manager.mountPath)
+    volumePath = rootPath / 'home-volume'
+    volumePath.mkdir()
+    mock_manager.write_file('/home/pi/.bash_aliases', 'original aliases')
+    mock_manager.write_file('/boot/firmware/cmdline.txt', 'rootwait resize\n')
+    mock_manager.write_file('/etc/fstab', 'PARTUUID=disk-02 / ext4 defaults 0 1\n')
+    mounted = {}
+
+    def run_local(command, sudo=False):
+        args = shlex.split(command)
+        target = Path(args[-1])
+        if args[0] == 'findmnt':
+            return CommandResult(mounted.get(str(target), ''), '', 0 if str(target) in mounted else 1)
+        if args[0] == 'mkdir':
+            target.mkdir(parents=True, exist_ok=True)
+        elif args[0] == 'mount':
+            assert args[-2] == '/dev/loop7p3'  # Not the old creation-time loop device.
+            target.rename(target.with_name(target.name + '.underlying'))
+            target.symlink_to(volumePath, target_is_directory=True)
+            mounted[str(target)] = args[-2]
+        elif args[0] == 'rsync':
+            shutil.copytree(args[-2], args[-1], dirs_exist_ok=True)
+        elif args[0] == 'umount':
+            target.unlink()
+            target.with_name(target.name + '.underlying').rename(target)
+            del mounted[str(target)]
+        elif args[0] == 'rmdir':
+            target.rmdir()
+        return CommandResult('', '', 0)
+
+    monkeypatch.setattr(mock_manager, 'run_local', run_local)
+    monkeypatch.setattr(cp, 'check_partition_exists', lambda mgr, label: False)
+    monkeypatch.setattr(cp, 'add_partition', lambda *args, **kwargs: '/dev/loop99p3')
+    monkeypatch.setattr(cp, 'get_last_partition', lambda mgr: (3, {'fstype': 'ext4'}))
+
+    record = cp.PartitionOperation().apply(mock_manager, {
+        'add_partitions': [{'label': 'home', 'size_mb': 1000, 'copy_source': '/home'}],
+    })
+    assert not record.errors
+    mock_manager.write_file('/home/pi/.bash_aliases', 'configured aliases')
+    assert (volumePath / 'pi/.bash_aliases').read_text() == 'configured aliases'
+    assert (rootPath / 'home.underlying/pi/.bash_aliases').read_text() == 'original aliases'
+
+    run_local(f'umount {shlex.quote(str(rootPath / "home"))}')
+    cp.mount_data_partitions(mock_manager)
+    assert mock_manager.read_file('/home/pi/.bash_aliases') == 'configured aliases'

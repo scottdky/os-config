@@ -85,14 +85,15 @@ def test_no_partitions(mock_sdcard_manager, monkeypatch):
     assert len(partitions) == 0
 
 def test_multiple_ext4_partitions(mock_sdcard_manager, monkeypatch):
-    """When multiple ext4 partitions exist, use the largest as root. (Assuming logic picks last or specific? Wait, check logic)"""
+    """Root is the first ext4 partition, followed by optional home and data."""
     mockOutput = json.dumps({
         "blockdevices": [{
             "name": "sdb",
             "children": [
                 {"name": "sdb1", "fstype": "vfat", "size": "512M"},
                 {"name": "sdb2", "fstype": "ext4", "size": "2G"},
-                {"name": "sdb3", "fstype": "ext4", "size": "26G"}
+                {"name": "sdb3", "fstype": "ext4", "size": "2G", "label": "home"},
+                {"name": "sdb4", "fstype": "ext4", "size": "24G", "label": "data"}
             ]
         }]
     })
@@ -101,5 +102,4 @@ def test_multiple_ext4_partitions(mock_sdcard_manager, monkeypatch):
     
     partitions = mock_sdcard_manager._detect_partitions()
     assert partitions["boot"] == "/dev/sdb1"
-    # Note: the current logic just loops over children. sdb3 will overwrite sdb2 in the dict
-    assert partitions["root"] == "/dev/sdb3"
+    assert partitions["root"] == "/dev/sdb2"
