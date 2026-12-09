@@ -2,8 +2,8 @@
 """Make OS Root Filesystem Readonly.
 
 Configures Raspberry Pi OS to mount as Readonly at boot. Leaves
-an initialization script that will apply the RO flags after the
-first clean boot.
+an initialization script that applies the RO flags on the next boot
+after finalize_image removes the deployment hold marker.
 """
 import sys
 import os
@@ -14,6 +14,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1])) # PROJECT_ROOT
 from lib.managers import BaseManager
 from lib.operations import OperationBase, OperationLogRecord, OperationPipeline
 from lib.fstab import Fstab
+from core.deployment import prepare_deployment
 
 
 class ReadonlyOperation(OperationBase):
@@ -252,7 +253,7 @@ class ReadonlyOperation(OperationBase):
         return changed
 
     def _install_first_boot_service(self, mgr: BaseManager) -> bool:
-        changed = False
+        changed = prepare_deployment(mgr)
 
         # Write payload
         srcScript = Path(__file__).resolve().parents[1] / 'core' / 'resources' / 'enable_ro_fs.py'
@@ -272,7 +273,9 @@ class ReadonlyOperation(OperationBase):
         contentServiceTarget = mgr.read_file(tgtService, sudo=True)
         if contentServiceLocal != contentServiceTarget:
             mgr.put(str(srcService), tgtService, sudo=True)
-            mgr.systemd_enable('enable-ro-fs.service', servicePath=tgtService, sudo=True)
+            mgr.systemd_disable('enable-ro-fs.service', targetName='sysinit.target', sudo=True)
+            mgr.systemd_enable('enable-ro-fs.service', servicePath=tgtService,
+                               targetName='multi-user.target', sudo=True)
             changed = True
 
         return changed
@@ -302,7 +305,10 @@ class ReadonlyOperation(OperationBase):
         except Exception as e:
             errors.append(f"Failed configuring read-only pre-requisites: {str(e)}")
 
-        currentState = "System staged for RO switch on next boot." if not errors else "Read-Only configuration failed."
+        currentState = (
+            "Read-only setup staged; run finalize_image after preparation."
+            if not errors else "Read-Only configuration failed."
+        )
 
         if changed:
             print("...Done configuring read-only stages.")

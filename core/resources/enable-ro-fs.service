@@ -1,6 +1,7 @@
 [Unit]
-Description=Enable Read-Only Filesystem on First Boot
-After=network.target
+Description=Enable Read-Only Filesystem on Deployment Boot
+After=network.target os-config-expand.service
+ConditionPathExists=!/etc/os-config/hold-deployment
 
 [Service]
 Type=oneshot

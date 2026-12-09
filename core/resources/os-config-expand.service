@@ -1,0 +1,14 @@
+[Unit]
+Description=Expand the final partition on deployment boot
+After=local-fs.target
+Before=enable-ro-fs.service
+ConditionPathExists=!/etc/os-config/hold-deployment
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -u /usr/local/bin/expand_filesystem.py @PARTITION_NUMBER@
+RemainAfterExit=yes
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

@@ -4,8 +4,10 @@
 Allows providing raw configuration files dynamically from config.yaml directly
 into the image. Bypasses standard CLI required_configs logic.
 
-Usage: Configure 'custom_files' root array in config.yaml.
+Usage: Configure the 'custom_files.files' list in config.yaml.
 """
+import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -45,9 +47,14 @@ class CustomFilesOperation(OperationBase):
             local_source = cfg.get('local_source')
             executable = cfg.get('executable', False)
             enable_service = cfg.get('enable_service', False)
+            mode = cfg.get('mode')
 
             if not target:
                 errors.append("Skipping file entry missing 'target' attribute.")
+                continue
+
+            if mode is not None and (not isinstance(mode, str) or not re.fullmatch(r'[0-7]{3,4}', mode)):
+                errors.append(f"Invalid mode for '{target}': use a quoted octal string such as '0644'.")
                 continue
 
             # Route 1: Put Local File
@@ -66,6 +73,7 @@ class CustomFilesOperation(OperationBase):
                         changed = True
                 except Exception as e:
                     errors.append(f"Could not copy {local_source} to {target}: {e}")
+                    continue
 
             # Route 2: Write direct content string block
             elif hasattr(cfg, 'get') and content is not None:
@@ -76,9 +84,21 @@ class CustomFilesOperation(OperationBase):
 
             else:
                 errors.append(f"Target '{target}' specified neither 'content' nor 'local_source'.")
+                continue
 
             # Post-injection steps
-            if executable:
+            if mode is not None:
+                desiredMode = int(mode, 8) | (0o111 if executable else 0)
+                quotedTarget = shlex.quote(target)
+                try:
+                    currentMode = mgr.run_or_raise(f"stat -c %a {quotedTarget}", sudo=True).stdout.strip()
+                    if int(currentMode, 8) != desiredMode:
+                        mgr.run_or_raise(f"chmod {desiredMode:o} {quotedTarget}", sudo=True)
+                        changed = True
+                except Exception as e:
+                    errors.append(f"Could not set permissions on '{target}': {e}")
+                    continue
+            elif executable:
                 mgr.run(f"chmod +x {target}", sudo=True)
                 changed = True
 

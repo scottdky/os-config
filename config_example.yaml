@@ -1,19 +1,239 @@
-plugins:
-  - /path/to/my/plugin
+# Complete reference for the current core operations (plugins are deferred).
+# Copy this file to config.yaml in the project root, then customize it.
+# config_example.yaml itself is not loaded by the installer.
+#
+# YAML supports comments starting with #. Indentation uses spaces, not tabs.
+# Settings describe HOW an operation runs; orchestrations below choose WHAT runs.
+# Only the recipe selected in install.py is executed, not every recipe here.
+# Missing required values or empty strings prompt; null is not a prompt marker.
+# Lists replace inherited lists; mappings merge with matching inherited keys.
 
-orchestrations:
-  base_setup:
-    hostname: [hostname, username]
-    region: [timezone, locale]
+hostname:
+  hostname: ""  # Prompt; Enter keeps the current hostname. Example: "workshop-pi".
+  username: "pi"  # Used only by hostname.username; renames an existing account.
+  password: ""  # Prompt securely, with confirmation; no password stored here.
+  # Keep pi when using the current kiosk/serial/read-only operations, which use it.
 
-install:
-  - bash_util
+region:
+  timezone: "America/Chicago"  # Other examples: "Europe/London", "Etc/UTC".
+  locale: "en_US.UTF-8"       # Other examples: "en_GB.UTF-8", "fr_FR.UTF-8".
 
-bash_util:
-    tools:
-        - cdargs
-        - aliases
+network:
+  ssh: true  # true enables SSH; false disables it. This is a scalar, not a map.
+  wifi_country: "US"
+  wifi_ssid: ""      # Prompt for your network name if network.wifi is selected.
+  wifi_password: ""  # Prompt for the Wi-Fi password if network.wifi is selected.
+  # All Wi-Fi settings belong directly under network, not under a wifi subkey.
+  # Offline Wi-Fi provisioning needs updating for current PiOS. Until then,
+  # provision Wi-Fi with Raspberry Pi Imager or configure it on the running Pi.
+
+packages:
+  # apt installs OS packages. This includes the old bash_util.apps/tool packages.
+  # Installing a package and configuring its files are separate operations.
+  apt:
+    - avahi-daemon
+    - avahi-utils
+    - cdargs
+    - curl
+    - dos2unix
+    - git
+    - htop
+    - i2c-tools
+    - lsof
+    - net-tools
+    - nmap
+    - arp-scan
+    - perl
+    - pydf
+    - python3-pip  # Needed if packages.pip is selected.
+    - rsync
+    - screen
+    - tio
+    - wget
+    - zip
+  # pip installs globally with --break-system-packages, not into a virtualenv.
+  # Replace [] with a list, for example [requests], to install Python packages.
+  pip: []
+
+custom_files:
+  # Each entry replaces ONE whole target file; it does not append or merge.
+  # Sources may be your own files anywhere on the installer computer, including
+  # repository resources. local_source is not a path inside the target Pi.
+  # Prefer absolute source paths; relative paths use the installer's working dir.
+  # Use either content (inline text) OR local_source (an individual text file).
+  # mode is a quoted octal permission string: "0644" readable, "0755" executable.
+  # Directory-tree copying and configurable file ownership are not supported.
+  files:
+    # Generic replacement for the old aliases and cdargs Bash configuration.
+    # This requires pi's .bashrc to source ~/.bash_aliases (the usual PiOS setup).
+    # It replaces .bash_aliases, so include any aliases you want to retain here.
+    - target: /home/pi/.bash_aliases
+      content: |
+        alias ll='ls -alF'
+        alias la='ls -A'
+        if [ -r /usr/share/doc/cdargs/examples/cdargs-bash.sh ]; then
+          . /usr/share/doc/cdargs/examples/cdargs-bash.sh
+        fi
+      executable: false  # A sourced Bash file does not need execute permission.
+      mode: "0644"  # Allow pi to read this file when it is created by root.
+
+    - target: /home/pi/.screenrc
+      content: |
+        termcapinfo xterm* ti@:te@
+        scrollback 10000
+      mode: "0644"
+
+    # Uncomment after supplying the absolute path to your cdargs bookmark file.
+    # - target: /home/pi/.cdargs
+    #   local_source: /absolute/path/to/cdarg_list.txt
+    #   mode: "0644"
+
+    # To supply your own aliases file, replace the .bash_aliases entry above:
+    # - target: /home/pi/.bash_aliases
+    #   local_source: /absolute/path/to/bash_aliases.txt
+    #   mode: "0644"
+
+    # Example script and service. Uncomment both after supplying the source file.
+    # The destination parent directory must exist on local/SSH targets.
+    # - target: /usr/local/bin/site-startup
+    #   local_source: /absolute/path/to/site-startup.sh
+    #   executable: true
+    #   mode: "0755"
+    # - target: /etc/systemd/system/site-startup.service
+    #   content: |
+    #     [Unit]
+    #     Description=Site startup script
+    #     [Service]
+    #     Type=oneshot
+    #     ExecStart=/usr/local/bin/site-startup
+    #     [Install]
+    #     WantedBy=multi-user.target
+    #   mode: "0644"
+    #   enable_service: true  # Enable for boot; does not start the service now.
+
+hardware:
+  # These three switches only enable features: false skips, it does not disable.
+  spi: false
+  i2c: false
+  # Enables gpio-shutdown AND reroutes I2C1 to pins 44/45; requires matching wiring.
+  power_toggle: false
+  # Replace [] with exact config.txt lines to enable, for example:
+  # custom_config:
+  #   - "dtparam=audio=on"
+  custom_config: []
+  # Replace {} with a mapping of rule filenames to inline rule text, for example:
+  # udev:
+  #   "99-usb-serial.rules": |
+  #     SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", SYMLINK+="uartusb", GROUP="dialout", MODE="0660"
+  udev: {}
+
+serialport:
+  # These settings are used only by the serial_ports recipe or manual selection.
+  enable_uart: true
+  bluetooth: false  # false disables Bluetooth; true moves it to the mini-UART.
+  console: false    # false frees the serial port from the Linux login console.
+  baudrate: 115200  # Serial login-console speed; not your application's baudrate.
+
+rtc:
+  # Example external RTC and BCM GPIO wiring; change these to match your board.
+  # Supported device choices: ds1307, ds3231, pcf8523, mcp7941x.
+  device: "mcp7941x"
+  addr: "0x6f"  # Quote hex addresses. The other listed devices default to "0x68".
+  sdapin: 22
+  sclpin: 23
+  # Omit device to select it interactively; omit addr to use its default address.
+  # Chrony and hwclock setup are part of rtc.rtc; there is no setup_chrony switch.
+
+splashscreen:
+  image_path: ""  # Prompt for a local PNG, e.g. /absolute/path/to/splash.png.
+  # The operation stages a Plymouth theme and a first-boot setup service.
 
 kiosk:
-  loading_style: "spinner" # Options: black, spinner, text
-  loading_text: "System Starting..." # Only used if loading_style is 'text'
+  # kiosk.kiosk and kiosk.screendimmer currently require an offline PiOS target.
+  loading_style: "spinner"  # Choices: black, spinner, text.
+  loading_text: "System Starting..."  # Used only with loading_style: text.
+  # A local web application must be provisioned separately for the browser.
+  # screendimmer has no YAML settings; timings are currently fixed in its script.
+
+mount_usb: {}  # No settings; select the exact operation name "Mount USB Service".
+readonly: {}   # No settings; offline only. Apply after all other customization.
+
+partition:
+  # Reference only: partition execution still needs fixes before use.
+  # Settings live under partition, although the operation is named core.partition.
+  # Running this operation also disables PiOS automatic partition expansion and
+  # creates the deployment hold marker, even when both lists below are empty.
+  # New partitions need explicit preparation sizes on both images and SD cards.
+  # After creating all partitions, setup stages expansion of the LAST partition.
+  # It must be ext4. Expansion waits until finalize_image removes the hold marker.
+  image_expand_mb: 0  # Add this many MB to an .img file; does not expand an SD card.
+  # Replace [] with a list, for example:
+  # resize_partitions:
+  #   - mount: /          # Identify by mount, label, OR partition_num.
+  #     size_mb: 2000     # Add MB to the last existing partition for preparation.
+  #   - label: data      # Alternative to mount; use only one identifier per entry.
+  #     size_mb: 0       # Keep its preparation size; reserve full expansion for deployment.
+  #   - partition_num: 2 # Alternative explicit partition number.
+  #     size_mb: 2000
+  # The entries above illustrate alternatives, not a layout to apply unchanged.
+  resize_partitions: []
+  # Replace [] with a list, for example (ensure the image has enough free space):
+  # add_partitions:
+  #   - label: home      # Filesystem label; the new mount point will be /home.
+  #     size_mb: 2000
+  #     fs: ext4         # Use ext4 for the final partition, which will be expanded.
+  #     copy_source: /home  # Optional directory on the target to copy into it.
+  #   - label: data
+  #     size_mb: 1000    # Initial preparation size; 0/missing sizes are rejected.
+  #     fs: ext4
+  add_partitions: []
+
+orchestrations:
+  # These recipes and the inherited finalize_image recipe cover all core operations.
+  # finalize_image is defined in core/config.yaml; it removes the deployment hold
+  # marker from the captured image and needs no configuration settings.
+  # Select ONE recipe per installer run. To combine recipes, put their module
+  # entries into one recipe; list partition work first and read-only setup last.
+  # Recipe names are arbitrary; module and operation names must match the code.
+
+  # Overrides the built-in recipe; keeps the existing pi account name.
+  basic_pi:
+    hostname: [hostname, password]
+    region: [timezone, locale]
+    network: [ssh]
+    packages: [apt]
+    custom_files: [files]
+
+  # Optional recipes: select only the features needed for this Pi.
+  rename_user:
+    hostname: [username]
+
+  wifi:
+    network: [wifi]
+
+  hardware_setup:
+    hardware: [i2c, spi, udev, power_toggle, custom_config]
+
+  serial_ports:
+    serialport: [hardware_uart, bluetooth_mapping, serial_console]
+
+  external_clock:
+    rtc: [rtc]
+
+  python_packages:
+    packages: [pip]
+
+  display:
+    splashscreen: [splashscreen]
+    kiosk: [kiosk, screendimmer]
+
+  usb_automount:
+    mount_usb: ["Mount USB Service"]
+
+  partitions:
+    # Run before preparation boots, even when keeping the stock partition layout.
+    # Stages deployment expansion of /data, otherwise /home, otherwise /.
+    core: [partition]
+
+  read_only:
+    readonly: [readonly]

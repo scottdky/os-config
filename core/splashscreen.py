@@ -175,7 +175,9 @@ splash_sprite.SetY(Window.GetHeight() / 2 - splash_image.GetHeight() / 2);
         mgr.run(f'chmod +x {tgtScript}', sudo=True)
 
         mgr.put(str(srcService), tgtService, sudo=True)
-        mgr.systemd_enable('splashscreen_install.service', servicePath=tgtService, sudo=True)
+        mgr.systemd_disable('splashscreen_install.service', targetName='sysinit.target', sudo=True)
+        mgr.systemd_enable('splashscreen_install.service', servicePath=tgtService,
+                           targetName='multi-user.target', sudo=True)
 
         return OperationLogRecord(self.name, changed=True, previousState=originalCmdlineStr, currentState="Staged Plymouth configuration for first-boot")
 

@@ -6,17 +6,22 @@ import subprocess
 import os
 
 def remount_ro() -> None:
-    print("Remounting / and /boot/firmware to read-only...")
-    subprocess.run(["mount", "-o", "remount,ro", "/"], check=False)
-    subprocess.run(["mount", "-o", "remount,ro", "/boot/firmware"], check=False)
-    subprocess.run(["mount", "-o", "remount,ro", "/boot"], check=False)
+    print("Remounting /boot/firmware and / to read-only...")
+    subprocess.run(["mount", "-o", "remount,ro", "/boot/firmware"], check=True)
+    subprocess.run(["mount", "-o", "remount,ro", "/"], check=True)
 
 def enable_ro() -> None:
-    # Disable swap
-    subprocess.run(['dphys-swapfile', 'swapoff'], check=False)
-    subprocess.run(['systemctl', 'disable', 'dphys-swapfile'], check=False)
+    for serviceName, description in (
+        ('splashscreen_install.service', 'Splashscreen installation'),
+        ('os-config-expand.service', 'Filesystem expansion'),
+    ):
+        serviceResult = subprocess.run(
+            ['systemctl', 'is-failed', '--quiet', serviceName], check=False,
+        )
+        if serviceResult.returncode == 0:
+            raise RuntimeError(f'{description} failed; read-only setup stopped.')
 
-    # 1. Update /etc/fstab to 'ro' for vfat and ext4
+    # 1. Update /etc/fstab to 'ro' for root and boot filesystems
     print("Updating /etc/fstab...")
     try:
         with open("/etc/fstab", "r", encoding="utf-8") as f:
@@ -31,7 +36,7 @@ def enable_ro() -> None:
                 continue
 
             parts = line_str.split()
-            if len(parts) >= 4 and parts[2] in ["vfat", "ext4"]:
+            if len(parts) >= 4 and parts[1] in ("/", "/boot", "/boot/firmware"):
                 opts = parts[3].split(",")
                 if "rw" in opts:
                     opts.remove("rw")
@@ -49,6 +54,7 @@ def enable_ro() -> None:
                 f.writelines(out_lines)
     except Exception as e:
         print(f"Error modifying fstab: {e}")
+        raise
 
     # 2. Append ro and noswap to cmdline.txt
     print("Updating cmdline.txt...")
@@ -70,14 +76,15 @@ def enable_ro() -> None:
                         f.write(" ".join(cmds) + "\n")
             except Exception as e:
                 print(f"Error modifying {cmd_path}: {e}")
+                raise
 
     # 3. Disable this service so it only runs once
     print("Disabling enable-ro-fs.service...")
-    subprocess.run(["systemctl", "disable", "enable-ro-fs.service"], check=False)
+    subprocess.run(["systemctl", "disable", "enable-ro-fs.service"], check=True)
 
+    remount_ro()
     print("Transition complete.")
 
 if __name__ == "__main__":
     enable_ro()
-    remount_ro()
     sys.exit(0)

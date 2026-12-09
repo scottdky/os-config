@@ -19,7 +19,8 @@ if [ -f "$THEME_DIR/custom-splash.plymouth" ]; then
     echo "Rebuilding initramfs..."
     update-initramfs -u
 else
-    echo "Plymouth theme files not found in $THEME_DIR"
+    echo "Plymouth theme files not found in $THEME_DIR" >&2
+    exit 1
 fi
 
 # Clean up / self-disable

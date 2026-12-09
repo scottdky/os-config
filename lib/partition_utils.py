@@ -53,6 +53,10 @@ def expand_image_file(mgr: ImageFileManager, additional_mb: int) -> None:
 
 def get_partitions(mgr: BaseImageManager) -> list[dict[str, Any]]:
     with target_block_device(mgr) as device:
+        # A newly attached loop device needs udev to populate filesystem metadata.
+        res = mgr.run_local('udevadm settle', sudo=True)
+        if res.returnCode != 0:
+            raise RuntimeError(f'Failed to wait for partition metadata: {res.stderr}')
         cmd = f"lsblk -J -b -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL,TYPE,MOUNTPOINT {device}"
         res = mgr.run_local(cmd, sudo=True)
         if res.returnCode != 0:
@@ -99,18 +103,28 @@ def resolve_partition_num(mgr: BaseImageManager, identifier: dict) -> int:
                     
     raise ValueError(f"Could not resolve partition for {identifier}")
 
-def is_last_partition(mgr: BaseImageManager, part_num: int) -> bool:
-    """Checks if a given partition is physically the last one on the block device."""
-    parts = get_partitions(mgr)
-    nums = []
-    for p in parts:
-        name = p.get('name', '')
-        match = re.search(r'p?(\d+)$', name)
+def get_last_partition(mgr: BaseImageManager) -> tuple[int, dict[str, Any]]:
+    """Return the last partition's number and metadata for the supported ordered layout."""
+    numberedPartitions = []
+    for partition in get_partitions(mgr):
+        match = re.search(r'p?(\d+)$', partition.get('name', ''))
         if match:
-            nums.append(int(match.group(1)))
-    if not nums:
-        return False
-    return part_num == max(nums)
+            numberedPartitions.append((int(match.group(1)), partition))
+
+    if not numberedPartitions:
+        raise RuntimeError("No partitions found on the target disk.")
+
+    return max(numberedPartitions, key=lambda entry: entry[0])
+
+
+def get_last_partition_num(mgr: BaseImageManager) -> int:
+    """Return the last partition number for the supported ordered layout."""
+    return get_last_partition(mgr)[0]
+
+
+def is_last_partition(mgr: BaseImageManager, part_num: int) -> bool:
+    """Check whether the specified partition is last."""
+    return part_num == get_last_partition_num(mgr)
 
 def check_partition_exists(mgr: BaseImageManager, label: str) -> bool:
     for p in get_partitions(mgr):
@@ -152,7 +166,7 @@ def add_partition(mgr: BaseImageManager, label: str, size_mb: int = 0, fs: str =
 
 def expand_partition(mgr: BaseImageManager, partition_number: int, size_mb: int = 0) -> None:
     if size_mb == 0 and isinstance(mgr, ImageFileManager):
-        raise RuntimeError("Full volume expansion for image files must be deferred to boot-time using inject_custom_resize.")
+        raise RuntimeError("Full volume expansion is handled by the deployment expansion service.")
 
     with target_block_device(mgr) as device:
         if size_mb > 0:
@@ -181,27 +195,3 @@ def expand_partition(mgr: BaseImageManager, partition_number: int, size_mb: int 
         res3 = mgr.run_local(f"resize2fs {partition_path}", sudo=True)
         if res3.returnCode != 0:
             raise RuntimeError(f"Failed to resize filesystem on {partition_path}: {res3.stderr}")
-
-def remove_raspian_fs_resize(mgr: BaseImageManager) -> None:
-    mgr.run("rm -f /etc/init.d/resize2fs_once", sudo=True)
-    mgr.systemd_disable("resize2fs_once", sudo=True)
-
-def inject_custom_resize(mgr: BaseImageManager, target_partition_num: int) -> None:
-    custom_script = r'''#!/bin/sh
-# Custom os-config resize script for partition TARGET_PART
-reboot_pi () {
-  sleep 5
-  reboot
-}
-
-parted -s /dev/mmcblk0 resizepart TARGET_PART 100%
-partprobe /dev/mmcblk0
-resize2fs /dev/mmcblk0pTARGET_PART
-
-sed -i 's/ init=\/usr\/lib\/raspi-config\/init_resize\.sh//' /boot/cmdline.txt
-sed -i 's/ init=\/usr\/lib\/raspi-config\/init_resize\.sh//' /boot/firmware/cmdline.txt
-reboot_pi
-'''.replace("TARGET_PART", str(target_partition_num))
-
-    mgr.write_file("/usr/lib/raspi-config/init_resize.sh", custom_script, sudo=True)
-    mgr.run("chmod +x /usr/lib/raspi-config/init_resize.sh", sudo=True)

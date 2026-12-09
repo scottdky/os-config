@@ -14,12 +14,15 @@ sys.path.append(str(Path(__file__).resolve().parents[1])) # PROJECT_ROOT
 
 from lib.operations import OperationBase, OperationLogRecord
 from lib.managers.base import BaseManager
+from lib.config import load_config
 from lib.fstab import Fstab, FstabLine
+from core.deployment import prepare_deployment, install_expansion_service
 from lib.partition_utils import (
     expand_image_file,
     expand_partition,
     add_partition,
     resolve_partition_num,
+    get_last_partition,
     is_last_partition,
     check_partition_exists
 )
@@ -35,9 +38,8 @@ class PartitionOperation(OperationBase):
         )
 
     def gather_config(self, mgr: BaseManager) -> dict[str, Any]:
-        """Resolve and validate partition settings from YAML."""
-        # Optional so we don't strictly require it, we use defaults
-        return self._config.get('partition', {})
+        """Load partition settings from the merged YAML configuration."""
+        return load_config('partition')
 
     def prompt_missing_values(self, mgr: BaseManager, configsToPrompt: dict[str, Any], allConfigs: dict[str, Any]) -> dict[str, Any]:
         """Prompt for any missing config values."""
@@ -49,8 +51,16 @@ class PartitionOperation(OperationBase):
         return True, ""
 
     def apply(self, mgr: BaseManager, configs: dict[str, Any]) -> OperationLogRecord | bool:
+        # Preparation must not consume the card's remaining capacity.
+        for partition in configs.get('add_partitions', []):
+            if partition.get('size_mb', 0) <= 0:
+                raise ValueError('Each new partition requires a positive size_mb for preparation.')
+        for partition in configs.get('resize_partitions', []):
+            if partition.get('size_mb', 0) < 0:
+                raise ValueError('Preparation resize size_mb must be zero or positive.')
+
         logs = []
-        changed = False
+        changed = prepare_deployment(mgr)
 
         # -----------------------------------------------------
         # PHASE 0: Resolve Identifiers
@@ -66,13 +76,12 @@ class PartitionOperation(OperationBase):
                     "size_mb": p.get('size_mb', 0)
                 })
             except Exception as e:
-                logs.append(f"Skipping resize for {p}: {e}")
+                raise RuntimeError(f"Could not resolve resize for {p}: {e}") from e
 
         # -----------------------------------------------------
         # PHASE 1: Disk Geometry (Unmounted)
         # -----------------------------------------------------
         new_partitions = []
-        deferred_resizes = []
         with mgr.temporarily_unmounted():
             # 1. Expand the raw .img file
             expand_amount = configs.get('image_expand_mb', 0)
@@ -84,14 +93,12 @@ class PartitionOperation(OperationBase):
             # 2. Resize Existing Partitions
             for res_p in resolved_resizes:
                 part_num = res_p["num"]
-                if not is_last_partition(mgr, part_num):
-                    logs.append(f"Ignored resize: partition {part_num} is not the last partition.")
+                if res_p["size_mb"] == 0:
+                    print(f"Keeping partition {part_num} at its preparation size; full expansion is reserved for deployment.")
                     continue
 
-                if res_p["size_mb"] == 0 and hasattr(mgr, 'imagePath'):
-                    deferred_resizes.append(part_num)
-                    logs.append(f"Deferred partition {part_num} resize to boot-time.")
-                    changed = True
+                if not is_last_partition(mgr, part_num):
+                    logs.append(f"Ignored resize: partition {part_num} is not the last partition.")
                     continue
 
                 try:
@@ -99,14 +106,13 @@ class PartitionOperation(OperationBase):
                     changed = True
                     logs.append(f"Resized partition {part_num} " + (f"by {res_p['size_mb']}MB" if res_p['size_mb'] else "to 100%"))
                 except Exception as e:
-                    logs.append(f"Error resizing partition {part_num}: {e}")
+                    raise RuntimeError(f"Error resizing partition {part_num}: {e}") from e
 
             # 3. Add New Partitions
             for p in configs.get('add_partitions', []):
                 label = p.get('label')
                 if not label:
-                    logs.append("Create skipped: no label provided.")
-                    continue
+                    raise ValueError('Each new partition requires a label.')
 
                 if check_partition_exists(mgr, label):
                     logs.append(f"Create skipped: partition '{label}' already exists.")
@@ -127,19 +133,17 @@ class PartitionOperation(OperationBase):
                     changed = True
                     logs.append(f"Created partition '{label}' ({size_mb}MB, {fs})")
                 except Exception as e:
-                    logs.append(f"Error creating partition {label}: {e}")
+                    raise RuntimeError(f"Error creating partition {label}: {e}") from e
+
+            # Select only after every requested partition has been created.
+            targetPartitionNum, targetPartition = get_last_partition(mgr)
+            if targetPartition.get('fstype') != 'ext4':
+                raise ValueError('The final partition must use ext4 for deployment expansion.')
 
         # -----------------------------------------------------
         # PHASE 2: Filesystem Integration (Remounted)
         # -----------------------------------------------------
-        from lib.partition_utils import inject_custom_resize
-        for part_num in deferred_resizes:
-            try:
-                inject_custom_resize(mgr, part_num)
-                logs.append(f"Injected custom boot-time resize for partition {part_num}.")
-            except Exception as e:
-                logs.append(f"Failed to inject custom resize for partition {part_num}: {e}")
-
+        changed |= install_expansion_service(mgr, targetPartitionNum)
         if not new_partitions:
             return OperationLogRecord(self.name, changed, errors=logs)
 
@@ -180,4 +184,3 @@ if __name__ == '__main__':
 
     pipeline = OperationPipeline([PartitionOperation()])
     pipeline.run_cli("Partition and Filesystem Configuration")
-
