@@ -5,6 +5,7 @@ Requires `run_local()` available on the provided manager instance for host-side 
 
 import json
 import logging
+import os
 import re
 import shlex
 from contextlib import contextmanager
@@ -66,17 +67,76 @@ def target_block_device(mgr: BaseImageManager) -> Generator[str, None, None]:
     finally:
         mgr.run_local(f"losetup -d {loop_dev}", sudo=True)
 
-def expand_image_file(mgr: ImageFileManager, additional_mb: int) -> None:
-    if not isinstance(mgr, ImageFileManager):
-        return
-    if additional_mb <= 0:
-        return
-        
-    targetPath = _get_target_path(mgr)
-    cmd = f"truncate -s +{additional_mb}M {shlex.quote(targetPath)}"
-    res = mgr.run_local(cmd, sudo=True)
-    if res.returnCode != 0:
-        raise RuntimeError(f"Failed to expand image file: {res.stderr}")
+def _align_up(value: int, alignment: int = 1024 * 1024) -> int:
+    return (value + alignment - 1) // alignment * alignment
+
+
+def _read_partition_table(mgr: BaseImageManager, path: str) -> dict[str, Any]:
+    """Read exact byte boundaries; end is the first byte after a partition."""
+    output = _run_local(mgr, f'parted -sm {shlex.quote(path)} unit B print')
+    rows = [line.rstrip(';').split(':') for line in output.splitlines() if line and line != 'BYT;']
+    disk = rows[0]
+    partitions = {
+        int(row[0]): {'start': int(row[1].removesuffix('B')), 'end': int(row[2].removesuffix('B')) + 1}
+        for row in rows[1:] if row[0].isdigit()
+    }
+    if not partitions:
+        raise RuntimeError(f'No partitions found on {path}.')
+    return {'size': int(disk[1].removesuffix('B')), 'sector_size': int(disk[3]), 'partitions': partitions}
+
+
+def plan_partition_size(mgr: BaseImageManager, resizes: list[dict], additions: list[dict]) -> tuple[int, set[int]]:
+    """Calculate required capacity and resizes already satisfied, before changes.
+
+    Additions must contain only partitions that do not already exist. Partition
+    sizes use decimal MB, rounded up to sectors; new starts align to 1 MiB.
+    """
+    if not resizes and not additions:
+        return 0, set()
+    table = _read_partition_table(mgr, _get_target_path(mgr))
+    partitions = {number: dict(partition) for number, partition in table['partitions'].items()}
+    last = max(partitions, key=lambda number: partitions[number]['end'])
+    unchanged = set()
+    for resize in resizes:
+        number = resize['num']
+        partition = partitions[number]
+        current_size = partition['end'] - partition['start']
+        target_mb = resize.get('target_size_mb')
+        requested = int(target_mb * 1_000_000) if target_mb is not None else current_size + int(resize.get('size_mb', 0) * 1_000_000)
+        requested = _align_up(requested, table['sector_size'])
+        if requested < current_size:
+            raise ValueError('Shrinking partitions is not supported; target_size_mb must be at least the current size.')
+        if requested == current_size:
+            unchanged.add(number)
+            continue
+        if number != last:
+            raise ValueError(
+                f'Cannot resize partition {number}: other partitions follow it. '
+                'Resize root on a fresh image before creating /home and /data.'
+            )
+        partition['end'] = partition['start'] + requested
+
+    end = partitions[last]['end']
+    for partition in additions:
+        end = _align_up(end) + _align_up(int(partition['size_mb'] * 1_000_000), table['sector_size'])
+    required_size = _align_up(end) if additions or len(unchanged) < len(resizes) else end
+    if isinstance(mgr, SDCardManager) and required_size > table['size']:
+        raise ValueError(
+            f'SD card is too small for the requested layout: need {required_size:,} bytes, '
+            f'have {table["size"]:,} bytes.'
+        )
+    return required_size, unchanged
+
+
+def ensure_image_size(mgr: BaseImageManager, required_size: int) -> int:
+    """Grow an image to the required byte size; never shrink or resize a card."""
+    if not isinstance(mgr, ImageFileManager) or required_size == 0:
+        return 0
+    current_size = os.path.getsize(mgr.imagePath)
+    if current_size >= required_size:
+        return 0
+    _run_local(mgr, f'truncate -s {required_size} {shlex.quote(mgr.imagePath)}')
+    return required_size - current_size
 
 def get_partitions(mgr: BaseImageManager) -> list[dict[str, Any]]:
     with target_block_device(mgr) as device:
@@ -95,13 +155,6 @@ def get_partitions(mgr: BaseImageManager) -> list[dict[str, Any]]:
             if "children" in dev_info:
                 return dev_info["children"]
         return []
-
-def get_free_space(mgr: BaseImageManager, device: str) -> dict[str, str]:
-    output = _run_local(mgr, f'parted -sm {shlex.quote(device)} unit MB print free')
-    parts = output.splitlines()[-1].rstrip(';').split(':')
-    if len(parts) >= 5 and parts[4] == 'free':
-        return {'start': parts[1], 'end': parts[2], 'size': parts[3]}
-    return {}
 
 def resolve_partition_num(mgr: BaseImageManager, identifier: dict) -> int:
     """Resolve partition number directly from identifier dict using 'partition_num', 'label' or 'mount'."""
@@ -160,24 +213,21 @@ def check_partition_exists(mgr: BaseImageManager, label: str) -> bool:
 def add_partition(mgr: BaseImageManager, label: str, size_mb: int = 0, fs: str = 'ext4') -> str:
     """Returns the new block device identifier (e.g. dev/loop0p3)"""
     with target_block_device(mgr) as device:
-        free_space = get_free_space(mgr, device)
-        if not free_space:
-            raise RuntimeError("No free space found at the end of the device.")
-            
-        start = free_space['start']
+        table = _read_partition_table(mgr, device)
+        start = _align_up(max(partition['end'] for partition in table['partitions'].values()))
         if size_mb > 0:
-            start_num = float(start.replace('MB', ''))
-            stop = f"{start_num + size_mb:g}MB"
+            end = start + _align_up(int(size_mb * 1_000_000), table['sector_size'])
         else:
-            stop = free_space['end']
+            end = table['size'] // table['sector_size'] * table['sector_size']
+        if end > table['size'] or end <= start:
+            raise RuntimeError('Not enough space at the end of the device for the new partition.')
 
-        part_cmd = f"parted -s {shlex.quote(device)} mkpart primary {shlex.quote(fs)} {start} {stop}"
+        part_cmd = f"parted -s {shlex.quote(device)} mkpart primary {shlex.quote(fs)} {start}B {end - 1}B"
         _run_local(mgr, part_cmd)
             
         _run_local(mgr, 'udevadm settle')
         
-        output = _run_local(mgr, f'parted -sm {shlex.quote(device)} unit MB print')
-        part_num = max(int(line.split(':')[0]) for line in output.splitlines() if line.split(':')[0].isdigit())
+        part_num = max(_read_partition_table(mgr, device)['partitions'])
         partition_path = partition_device_path(device, part_num)
 
         if fs == 'f2fs':
@@ -194,35 +244,21 @@ def expand_partition(mgr: BaseImageManager, partition_number: int, size_mb: int 
         raise RuntimeError("Full volume expansion is handled by the deployment expansion service.")
 
     with target_block_device(mgr) as device:
-        if target_size_mb is not None:
-            output = _run_local(mgr, f'parted -sm {shlex.quote(device)} unit B print')
-            partition = next((line.split(':') for line in output.splitlines()
-                              if line.startswith(f'{partition_number}:')), None)
+        if target_size_mb is not None or size_mb > 0:
+            table = _read_partition_table(mgr, device)
+            partition = table['partitions'].get(partition_number)
             if partition is None:
                 raise ValueError(f'Partition {partition_number} was not found on {device}.')
-            start = int(partition[1].removesuffix('B'))
-            current_size = int(partition[3].removesuffix('B'))
-            target_size = target_size_mb * 1_000_000
+            start = partition['start']
+            current_size = partition['end'] - start
+            requested = int(target_size_mb * 1_000_000) if target_size_mb is not None else current_size + int(size_mb * 1_000_000)
+            target_size = _align_up(requested, table['sector_size'])
             if target_size == current_size:
                 return False
             if target_size < current_size:
                 raise ValueError('Shrinking partitions is not supported; target_size_mb must be at least the current size.')
             new_end = start + target_size - 1
             res = mgr.run_local(f'parted -s {shlex.quote(device)} resizepart {partition_number} {new_end}B', sudo=True)
-        elif size_mb > 0:
-            # Get current end size and add size_mb
-            output = _run_local(mgr, f'parted -sm {shlex.quote(device)} unit MB print')
-            current_end = None
-            for line in output.splitlines():
-                if line.startswith(f"{partition_number}:"):
-                    current_end = line.split(':')[2]
-                    break
-            
-            if current_end is None:
-                raise ValueError(f'Partition {partition_number} was not found on {device}.')
-            end_num = float(current_end.removesuffix('MB'))
-            new_end = end_num + size_mb
-            res = mgr.run_local(f"parted -s {shlex.quote(device)} resizepart {partition_number} {new_end:g}MB", sudo=True)
         else:
             res = mgr.run_local(f"parted -s {device} resizepart {partition_number} 100%", sudo=True)
             

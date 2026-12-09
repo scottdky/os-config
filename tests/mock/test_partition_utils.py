@@ -8,7 +8,7 @@ import pytest
 
 from lib import partition_utils as partitions
 from lib.managers.base import CommandResult
-from lib.managers.image import ImageFileManager
+from lib.managers.image import ImageFileManager, SDCardManager
 
 
 pytestmark = pytest.mark.mock
@@ -24,27 +24,29 @@ def test_partition_creation_formats_the_correct_device(monkeypatch, disk, expect
 
     def run_local(command, sudo=False):
         commands.append(command)
-        if command.endswith('print free'):
-            return CommandResult('BYT;\n2:1MB:2500MB:2499MB:ext4::;\n1:2500MB:8000MB:5500MB:free;\n', '', 0)
-        if command.endswith('unit MB print'):
-            return CommandResult('BYT;\n2:1MB:2500MB:2499MB:ext4::;\n3:2500MB:3500MB:1000MB:ext4::;\n', '', 0)
+        if command.endswith('unit B print'):
+            table = f'BYT;\n{disk}:8000000000B:scsi:512:512:msdos::;\n2:1048576B:2499999999B:2498951424B:ext4::;\n'
+            if any('mkpart' in cmd for cmd in commands):
+                table += '3:2500853760B:3500853759B:1000000000B:ext4::;\n'
+            return CommandResult(table, '', 0)
         return CommandResult('', '', 0)
 
     manager = Mock(run_local=run_local)
     assert partitions.add_partition(manager, 'home', 1000) == expected
-    assert f'parted -s {disk} mkpart primary ext4 2500MB 3500MB' in commands
+    assert f'parted -s {disk} mkpart primary ext4 2500853760B 3500853759B' in commands
     assert commands[-1] == f'mkfs.ext4 -F -L home {expected}'
 
 
 @pytest.mark.parametrize('fsckStatus', [0, 1, 4])
-def test_resize_uses_mb_and_stops_after_failed_filesystem_check(monkeypatch, fsckStatus):
+def test_resize_uses_bytes_and_stops_after_failed_filesystem_check(monkeypatch, fsckStatus):
     monkeypatch.setattr(partitions, 'target_block_device', lambda mgr: nullcontext('/dev/mmcblk0'))
     commands = []
 
     def run_local(command, sudo=False):
         commands.append(command)
-        if command == 'parted -sm /dev/mmcblk0 unit MB print':
-            return CommandResult('BYT;\n2:500MB:2500.5MB:2000.5MB:ext4::;\n', '', 0)
+        if command == 'parted -sm /dev/mmcblk0 unit B print':
+            return CommandResult('BYT;\n/dev/mmcblk0:8000000000B:scsi:512:512:msdos::;\n'
+                                 '2:545259520B:3112173567B:2566914048B:ext4::;\n', '', 0)
         if command.startswith('e2fsck '):
             return CommandResult('', 'filesystem check result', fsckStatus)
         return CommandResult('', '', 0)
@@ -57,16 +59,17 @@ def test_resize_uses_mb_and_stops_after_failed_filesystem_check(monkeypatch, fsc
     else:
         partitions.expand_partition(manager, 2, 250)
         assert commands[-1] == 'resize2fs /dev/mmcblk0p2'
-    assert 'parted -s /dev/mmcblk0 resizepart 2 2750.5MB' in commands
+    assert 'parted -s /dev/mmcblk0 resizepart 2 3362173951B' in commands
 
 
 def test_format_failure_stops_partition_creation(monkeypatch):
     monkeypatch.setattr(partitions, 'target_block_device', lambda mgr: nullcontext('/dev/sdb'))
-    monkeypatch.setattr(partitions, 'get_free_space', lambda mgr, device: {'start': '2500MB', 'end': '8000MB'})
+    monkeypatch.setattr(partitions, '_read_partition_table', Mock(side_effect=[
+        {'size': 8000000000, 'sector_size': 512, 'partitions': {2: {'start': 1048576, 'end': 2500000000}}},
+        {'partitions': {2: {}, 3: {}}},
+    ]))
 
     def run_local(command, sudo=False):
-        if command.endswith('unit MB print'):
-            return CommandResult('3:2500MB:3500MB:1000MB:::;\n', '', 0)
         return CommandResult('', 'format failed', 1 if command.startswith('mkfs.') else 0)
 
     with pytest.raises(RuntimeError, match='format failed'):
@@ -82,7 +85,8 @@ def test_total_resize_uses_partition_size_not_disk_offset(monkeypatch, currentSi
     def run_local(command, sudo=False):
         commands.append(command)
         if command.endswith('unit B print'):
-            return CommandResult(f'BYT;\n2:{start}B:{start + currentSize - 1}B:{currentSize}B:ext4::;\n', '', 0)
+            return CommandResult('BYT;\n/dev/loop7:8000000000B:scsi:512:512:msdos::;\n'
+                                 f'2:{start}B:{start + currentSize - 1}B:{currentSize}B:ext4::;\n', '', 0)
         return CommandResult('', '', 0)
 
     manager = Mock(run_local=run_local)

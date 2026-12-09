@@ -151,7 +151,7 @@ partition:
   # Offline images/cards only. Holds automatic expansion until finalize_image
   # removes /etc/os-config/hold-deployment. The next boot expands the final
   # partition to fill the card; that partition must use ext4.
-  image_expand_mb: 0  # Extra image capacity, added on each run; ignored for cards.
+  # Images grow automatically to fit the layout; cards must have enough capacity.
   # Only the last existing partition can grow. size_mb is the amount to add;
   # 0 keeps its current size. Identify it by mount, label, or partition_num.
   # Use target_size_mb instead of size_mb to set a total size (growth only).
@@ -162,10 +162,8 @@ partition:
   #     # Or replace size_mb with target_size_mb: 5000 for a 5 GB root.
 
   # Create /home before /data, using positive sizes in MB.
-  # For the example below, set image_expand_mb to 3200 with no root resize.
   # Replace the empty list with these entries to enable partition creation.
   add_partitions: []
-  # image_expand_mb: 3200 # make room for the new partitions.
   # add_partitions:
   #   - label: home      # Mounted at /home; data is mounted at /data.
   #     size_mb: 2000

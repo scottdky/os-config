@@ -18,7 +18,8 @@ from lib.config import load_config
 from lib.fstab import Fstab, FstabLine
 from core.deployment import prepare_deployment, install_expansion_service
 from lib.partition_utils import (
-    expand_image_file,
+    ensure_image_size,
+    plan_partition_size,
     expand_partition,
     add_partition,
     resolve_partition_num,
@@ -27,7 +28,6 @@ from lib.partition_utils import (
     find_partition_device,
     copy_partition_contents,
     mount_data_partitions,
-    is_last_partition,
     check_partition_exists
 )
 
@@ -87,12 +87,17 @@ class PartitionOperation(OperationBase):
             except Exception as e:
                 raise RuntimeError(f"Could not resolve resize for {p}: {e}") from e
 
-        for p in resolved_resizes:
-            if p['target_size_mb'] is not None and not is_last_partition(mgr, p['num']):
-                raise ValueError(
-                    f"Cannot resize partition {p['num']}: other partitions follow it. "
-                    "Resize root on a fresh image before creating /home and /data."
-                )
+        additions = []
+        for p in configs.get('add_partitions', []):
+            label = p.get('label')
+            if not label:
+                raise ValueError('Each new partition requires a label.')
+            if check_partition_exists(mgr, label):
+                logs.append(f"Create skipped: partition '{label}' already exists.")
+            else:
+                additions.append(p)
+
+        required_size, unchanged_resizes = plan_partition_size(mgr, resolved_resizes, additions)
 
         changed = prepare_deployment(mgr)
 
@@ -101,12 +106,11 @@ class PartitionOperation(OperationBase):
         # -----------------------------------------------------
         new_partitions = []
         with mgr.temporarily_unmounted():
-            # 1. Expand the raw .img file
-            expand_amount = configs.get('image_expand_mb', 0)
-            if expand_amount > 0 and hasattr(mgr, 'imagePath'):
-                expand_image_file(mgr, expand_amount)
+            # 1. Grow the raw image only if the planned layout needs more space.
+            added_bytes = ensure_image_size(mgr, required_size)
+            if added_bytes:
                 changed = True
-                logs.append(f"Expanded image file by {expand_amount}MB")
+                logs.append(f"Expanded image file by {added_bytes:,} bytes to {required_size:,} bytes")
 
             # 2. Resize Existing Partitions
             for res_p in resolved_resizes:
@@ -116,8 +120,8 @@ class PartitionOperation(OperationBase):
                     print(f"Keeping partition {part_num} at its preparation size; full expansion is reserved for deployment.")
                     continue
 
-                if not is_last_partition(mgr, part_num):
-                    logs.append(f"Ignored resize: partition {part_num} is not the last partition.")
+                if part_num in unchanged_resizes:
+                    logs.append(f"Partition {part_num} is already at its requested size.")
                     continue
 
                 try:
@@ -136,14 +140,8 @@ class PartitionOperation(OperationBase):
                     raise RuntimeError(f"Error resizing partition {part_num}: {e}") from e
 
             # 3. Add New Partitions
-            for p in configs.get('add_partitions', []):
-                label = p.get('label')
-                if not label:
-                    raise ValueError('Each new partition requires a label.')
-
-                if check_partition_exists(mgr, label):
-                    logs.append(f"Create skipped: partition '{label}' already exists.")
-                    continue
+            for p in additions:
+                label = p['label']
 
                 try:
                     size_mb = p.get('size_mb', 0)

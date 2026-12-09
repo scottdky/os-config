@@ -167,8 +167,17 @@ resize amounts still add the requested preparation space. To grow to a total siz
 instead, use `target_size_mb: 5000` for a 5 GB partition (decimal MB), without a
 `size_mb` entry. Shrinking is not supported. Resize root on a fresh image before
 creating `/home` and `/data`; existing later partitions cannot be moved by this
-operation. Allocate enough `image_expand_mb` for root growth as well as any new
-partitions.
+operation. Image capacity is calculated automatically from the existing partition
+table, requested resizes, and new partitions, including alignment gaps. Existing
+unused space is reused; an image that is already large enough is left at its
+current size. SD cards are checked for sufficient capacity before changes begin.
+The old `image_expand_mb` setting is no longer used.
+
+All partition sizes in YAML use decimal MB (1 MB = 1,000,000 bytes). New partitions
+start on 1 MiB boundaries and sizes are rounded up to whole sectors. Repeating
+`target_size_mb` requests and existing partition definitions does not grow the
+image again. A positive `size_mb` in a resize entry still requests additional
+space on each run.
 
 When creating a separate `/home`, set `copy_source: /home` to preserve the
 existing user files. Setup copies those files before mounting the new partition

@@ -27,6 +27,8 @@ def mock_expansion_dependencies(mock_manager, monkeypatch):
     monkeypatch.setattr(mock_manager, 'run_local',
                         lambda cmd, sudo=False: CommandResult('', '', 1 if cmd.startswith('findmnt ') else 0))
     monkeypatch.setattr(mock_manager, 'install_pkg', Mock(return_value=False))
+    monkeypatch.setattr('core.partition.plan_partition_size', lambda mgr, resizes, additions: (0, set()))
+    monkeypatch.setattr('core.partition.ensure_image_size', lambda mgr, size: 0)
 
 @pytest.mark.parametrize('targetKind', ['image', 'sdcard'])
 def test_partition_operation(mock_manager, monkeypatch, targetKind):
@@ -38,13 +40,13 @@ def test_partition_operation(mock_manager, monkeypatch, targetKind):
     mock_manager.write_file('/boot/firmware/cmdline.txt', 'console=tty1 rootwait resize\n')
 
     import core.partition as cp
-    expandImage = Mock()
+    ensureImage = Mock(return_value=100 if targetKind == 'image' else 0)
     expandPartition = Mock()
-    monkeypatch.setattr(cp, 'expand_image_file', expandImage)
+    monkeypatch.setattr(cp, 'ensure_image_size', ensureImage)
+    monkeypatch.setattr(cp, 'plan_partition_size', lambda mgr, resizes, additions: (6000000000, set()))
     monkeypatch.setattr(cp, 'expand_partition', expandPartition)
     monkeypatch.setattr(cp, 'add_partition', lambda mgr, lbl, size_mb, fs: "/dev/loop99")
     monkeypatch.setattr(cp, 'resolve_partition_num', lambda mgr, p: 2)
-    monkeypatch.setattr(cp, 'is_last_partition', lambda mgr, num: True)
     monkeypatch.setattr(cp, 'check_partition_exists', lambda mgr, lbl: False)
 
     # Empty fstab to start
@@ -53,7 +55,6 @@ def test_partition_operation(mock_manager, monkeypatch, targetKind):
     op = PartitionOperation()
 
     configs = {
-        'image_expand_mb': 100,
         'resize_partitions': [
             {'label': 'rootfs', 'size_mb': 200}
         ],
@@ -67,10 +68,7 @@ def test_partition_operation(mock_manager, monkeypatch, targetKind):
     assert mock_manager.exists(DEPLOYMENT_HOLD_PATH)
     assert mock_manager.read_file('/boot/firmware/cmdline.txt') == 'console=tty1 rootwait\n'
     expandPartition.assert_called_once_with(mock_manager, 2, size_mb=200)
-    if targetKind == 'image':
-        expandImage.assert_called_once_with(mock_manager, 100)
-    else:
-        expandImage.assert_not_called()
+    ensureImage.assert_called_once_with(mock_manager, 6000000000)
 
     # Verify fstab had the data partition added
     fstab_content = mock_manager.read_file('/etc/fstab')
@@ -80,7 +78,7 @@ def test_partition_operation(mock_manager, monkeypatch, targetKind):
     # Idempotency relies on check_partition_exists and not doing sizes if already done.
     # We will simulate check_partition_exists = True
     monkeypatch.setattr(cp, 'check_partition_exists', lambda mgr, lbl: True)
-    configs['image_expand_mb'] = 0
+    ensureImage.return_value = 0
     configs['resize_partitions'] = []
 
     record2 = op.apply(mock_manager, configs)
@@ -118,7 +116,6 @@ def test_total_root_resize_happens_before_home_creation(mock_manager, monkeypatc
     mock_manager.write_file('/boot/firmware/cmdline.txt', 'rootwait resize\n')
     mock_manager.write_file('/etc/fstab', '')
     monkeypatch.setattr(cp, 'resolve_partition_num', lambda mgr, p: 2)
-    monkeypatch.setattr(cp, 'is_last_partition', lambda mgr, num: True)
     monkeypatch.setattr(cp, 'check_partition_exists', lambda mgr, label: False)
     events = []
     monkeypatch.setattr(cp, 'expand_partition', lambda mgr, num, **kwargs: events.append((num, kwargs)) or True)
@@ -135,18 +132,39 @@ def test_total_root_resize_happens_before_home_creation(mock_manager, monkeypatc
 
 def test_total_root_resize_rejects_existing_later_partitions_before_changes(mock_manager, monkeypatch):
     monkeypatch.setattr('core.partition.resolve_partition_num', lambda mgr, p: 2)
-    monkeypatch.setattr('core.partition.is_last_partition', lambda mgr, num: False)
-    expandImage = Mock()
-    monkeypatch.setattr('core.partition.expand_image_file', expandImage)
+    monkeypatch.setattr('core.partition.plan_partition_size', Mock(side_effect=ValueError('Resize root on a fresh image')))
+    ensureImage = Mock()
+    monkeypatch.setattr('core.partition.ensure_image_size', ensureImage)
 
     with pytest.raises(ValueError, match='Resize root on a fresh image'):
         PartitionOperation().apply(mock_manager, {
-            'image_expand_mb': 5500,
             'resize_partitions': [{'mount': '/', 'target_size_mb': 5000}],
         })
 
     assert not mock_manager.exists(DEPLOYMENT_HOLD_PATH)
-    expandImage.assert_not_called()
+    ensureImage.assert_not_called()
+
+
+def test_repeat_layout_skips_existing_partitions_and_satisfied_root_resize(mock_manager, monkeypatch):
+    mock_manager.write_file('/boot/firmware/cmdline.txt', 'rootwait\n')
+    monkeypatch.setattr('core.partition.resolve_partition_num', lambda mgr, p: 2)
+    monkeypatch.setattr('core.partition.check_partition_exists', lambda mgr, label: True)
+    plan = Mock(return_value=(8546942976, {2}))
+    monkeypatch.setattr('core.partition.plan_partition_size', plan)
+    resize = Mock()
+    create = Mock()
+    monkeypatch.setattr('core.partition.expand_partition', resize)
+    monkeypatch.setattr('core.partition.add_partition', create)
+
+    record = PartitionOperation().apply(mock_manager, {
+        'resize_partitions': [{'mount': '/', 'target_size_mb': 5000}],
+        'add_partitions': [{'label': 'home', 'size_mb': 2000}, {'label': 'data', 'size_mb': 1000}],
+    })
+
+    assert plan.call_args.args[2] == []
+    resize.assert_not_called()
+    create.assert_not_called()
+    assert 'already at its requested size' in record.currentState
 
 
 @pytest.mark.parametrize('sizes', [{'target_size_mb': 0}, {'target_size_mb': 5000, 'size_mb': 1000}])
