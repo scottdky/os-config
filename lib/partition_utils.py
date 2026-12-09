@@ -187,12 +187,29 @@ def add_partition(mgr: BaseImageManager, label: str, size_mb: int = 0, fs: str =
             
         return partition_path
 
-def expand_partition(mgr: BaseImageManager, partition_number: int, size_mb: int = 0) -> None:
-    if size_mb == 0 and isinstance(mgr, ImageFileManager):
+def expand_partition(mgr: BaseImageManager, partition_number: int, size_mb: int = 0,
+                     target_size_mb: int | None = None) -> bool:
+    """Grow a partition by an increment or to a total size in decimal MB."""
+    if target_size_mb is None and size_mb == 0 and isinstance(mgr, ImageFileManager):
         raise RuntimeError("Full volume expansion is handled by the deployment expansion service.")
 
     with target_block_device(mgr) as device:
-        if size_mb > 0:
+        if target_size_mb is not None:
+            output = _run_local(mgr, f'parted -sm {shlex.quote(device)} unit B print')
+            partition = next((line.split(':') for line in output.splitlines()
+                              if line.startswith(f'{partition_number}:')), None)
+            if partition is None:
+                raise ValueError(f'Partition {partition_number} was not found on {device}.')
+            start = int(partition[1].removesuffix('B'))
+            current_size = int(partition[3].removesuffix('B'))
+            target_size = target_size_mb * 1_000_000
+            if target_size == current_size:
+                return False
+            if target_size < current_size:
+                raise ValueError('Shrinking partitions is not supported; target_size_mb must be at least the current size.')
+            new_end = start + target_size - 1
+            res = mgr.run_local(f'parted -s {shlex.quote(device)} resizepart {partition_number} {new_end}B', sudo=True)
+        elif size_mb > 0:
             # Get current end size and add size_mb
             output = _run_local(mgr, f'parted -sm {shlex.quote(device)} unit MB print')
             current_end = None
@@ -221,6 +238,7 @@ def expand_partition(mgr: BaseImageManager, partition_number: int, size_mb: int 
         res3 = mgr.run_local(f"resize2fs {partition_path}", sudo=True)
         if res3.returnCode != 0:
             raise RuntimeError(f"Failed to resize filesystem on {partition_path}: {res3.stderr}")
+        return True
 
 
 def find_partition_device(partitions: list[dict[str, Any]], source: str) -> str:

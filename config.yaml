@@ -147,12 +147,14 @@ mount_usb: {}  # No settings; select the exact operation name "Mount USB Service
 readonly: {}   # No settings; offline only. Apply after all other customization.
 
 partition:
-  # Offline images/cards only. Creates /home before /data.
+  # Start from a fresh PiOS image. Resize root before creating /home and /data.
   # Holds automatic expansion until finalize_image removes
   # /etc/os-config/hold-deployment. The next boot expands /data to fill the card.
-  image_expand_mb: 3200  # Extra image capacity for both new partitions.
+  image_expand_mb: 5500  # Extra image capacity for root growth and both new partitions.
   # Space is added on each run; set this to 0 when reusing an enlarged image.
-  resize_partitions: []  # Keep the existing root partition's size.
+  resize_partitions:
+    - mount: /
+      target_size_mb: 5000  # Total root partition size: 5 GB.
   add_partitions:
     - label: home
       size_mb: 2000

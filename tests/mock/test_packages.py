@@ -42,3 +42,26 @@ def test_pip_packages_operation(mock_manager):
     run_requests = any(cmd for cmd, _ in mock_manager.run_history if 'pip3 install requests' in cmd)
     assert run_pytest
     assert run_requests
+
+
+@pytest.mark.parametrize('operation, config, commandStart', [
+    (AptPackagesOperation, {'apt': ['missing-package']}, 'DEBIAN_FRONTEND='),
+    (PipPackagesOperation, {'pip': ['missing-package']}, 'pip3 install'),
+])
+@pytest.mark.parametrize('stdout, stderr', [('', 'package not found'), ('repository unavailable', ''), ('', '')])
+def test_package_failure_includes_package_exit_status_and_available_output(mock_manager, monkeypatch,
+                                                                        operation, config, commandStart, stdout, stderr):
+    def run(command, sudo=False):
+        if command.startswith(commandStart):
+            return CommandResult(stdout, stderr, 100)
+        return CommandResult('', '', 1)
+
+    monkeypatch.setattr(mock_manager, 'run', run)
+    record = operation().apply(mock_manager, config)
+
+    assert not record.changed
+    assert record.currentState == 'Completed with errors.'
+    assert len(record.errors) == 1
+    assert 'missing-package' in record.errors[0]
+    assert 'code=100' in record.errors[0]
+    assert (stderr or stdout or 'No output was produced.') in record.errors[0]

@@ -62,9 +62,13 @@ class PartitionOperation(OperationBase):
         for partition in configs.get('resize_partitions', []):
             if partition.get('size_mb', 0) < 0:
                 raise ValueError('Preparation resize size_mb must be zero or positive.')
+            if 'target_size_mb' in partition:
+                if 'size_mb' in partition:
+                    raise ValueError('Use either size_mb or target_size_mb for a resize, not both.')
+                if partition['target_size_mb'] <= 0:
+                    raise ValueError('Preparation target_size_mb must be positive.')
 
         logs = []
-        changed = prepare_deployment(mgr)
 
         # -----------------------------------------------------
         # PHASE 0: Resolve Identifiers
@@ -77,10 +81,20 @@ class PartitionOperation(OperationBase):
                 part_num = resolve_partition_num(mgr, p)
                 resolved_resizes.append({
                     "num": part_num,
-                    "size_mb": p.get('size_mb', 0)
+                    "size_mb": p.get('size_mb', 0),
+                    "target_size_mb": p.get('target_size_mb'),
                 })
             except Exception as e:
                 raise RuntimeError(f"Could not resolve resize for {p}: {e}") from e
+
+        for p in resolved_resizes:
+            if p['target_size_mb'] is not None and not is_last_partition(mgr, p['num']):
+                raise ValueError(
+                    f"Cannot resize partition {p['num']}: other partitions follow it. "
+                    "Resize root on a fresh image before creating /home and /data."
+                )
+
+        changed = prepare_deployment(mgr)
 
         # -----------------------------------------------------
         # PHASE 1: Disk Geometry (Unmounted)
@@ -97,7 +111,8 @@ class PartitionOperation(OperationBase):
             # 2. Resize Existing Partitions
             for res_p in resolved_resizes:
                 part_num = res_p["num"]
-                if res_p["size_mb"] == 0:
+                target_size = res_p["target_size_mb"]
+                if target_size is None and res_p["size_mb"] == 0:
                     print(f"Keeping partition {part_num} at its preparation size; full expansion is reserved for deployment.")
                     continue
 
@@ -106,9 +121,17 @@ class PartitionOperation(OperationBase):
                     continue
 
                 try:
-                    expand_partition(mgr, part_num, size_mb=res_p["size_mb"])
+                    if target_size is not None:
+                        resized = expand_partition(mgr, part_num, target_size_mb=target_size)
+                        if not resized:
+                            logs.append(f"Partition {part_num} is already {target_size}MB.")
+                            continue
+                        description = f'to {target_size}MB'
+                    else:
+                        expand_partition(mgr, part_num, size_mb=res_p["size_mb"])
+                        description = f"by {res_p['size_mb']}MB"
                     changed = True
-                    logs.append(f"Resized partition {part_num} " + (f"by {res_p['size_mb']}MB" if res_p['size_mb'] else "to 100%"))
+                    logs.append(f"Resized partition {part_num} {description}")
                 except Exception as e:
                     raise RuntimeError(f"Error resizing partition {part_num}: {e}") from e
 

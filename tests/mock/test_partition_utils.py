@@ -73,6 +73,31 @@ def test_format_failure_stops_partition_creation(monkeypatch):
         partitions.add_partition(Mock(run_local=run_local), 'home', 1000)
 
 
+@pytest.mark.parametrize('currentSize, expectedChange', [(2566914048, True), (5000000000, False), (6000000000, None)])
+def test_total_resize_uses_partition_size_not_disk_offset(monkeypatch, currentSize, expectedChange):
+    monkeypatch.setattr(partitions, 'target_block_device', lambda mgr: nullcontext('/dev/loop7'))
+    commands = []
+    start = 545259520
+
+    def run_local(command, sudo=False):
+        commands.append(command)
+        if command.endswith('unit B print'):
+            return CommandResult(f'BYT;\n2:{start}B:{start + currentSize - 1}B:{currentSize}B:ext4::;\n', '', 0)
+        return CommandResult('', '', 0)
+
+    manager = Mock(run_local=run_local)
+    if expectedChange is None:
+        with pytest.raises(ValueError, match='Shrinking partitions is not supported'):
+            partitions.expand_partition(manager, 2, target_size_mb=5000)
+    else:
+        assert partitions.expand_partition(manager, 2, target_size_mb=5000) is expectedChange
+    if expectedChange:
+        assert 'parted -s /dev/loop7 resizepart 2 5545259519B' in commands
+        assert commands[-2:] == ['e2fsck -p -f /dev/loop7p2', 'resize2fs /dev/loop7p2']
+    else:
+        assert len(commands) == 1
+
+
 def test_mount_identifier_is_resolved_on_host_without_chroot_proc():
     manager = Mock(mountPath='/tmp/prepared image')
     manager.run_local.return_value = CommandResult('/dev/loop7p2\n', '', 0)

@@ -27,6 +27,7 @@ Configuration:
         username: newuser      # if missing, prompt with current username default
         password: s3cr3t       # if missing, secure prompt is required
 """
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -265,11 +266,11 @@ class PasswordOperation(OperationBase):
         Returns:
             dict[str, Any]: Prompted values for unresolved keys.
         """
-        _ = mgr
         if self.PASSWORD not in configsToPrompt:
             return {}
 
-        prompt = self.REQUIRED_CONFIGS['prompt']
+        userName = UsernameOperation.get_current_user(mgr)
+        prompt = f"{self.REQUIRED_CONFIGS['prompt']} ({userName})"
         password = self._prompt_secure_value(prompt)
         return {self.PASSWORD: password}
 
@@ -304,8 +305,9 @@ class PasswordOperation(OperationBase):
         changed = False
         errors: list[str] = []
 
-        commandResult = mgr.run(f"echo '{userName}:{password}' | chpasswd", sudo=True)
+        commandResult = mgr.run(f"printf '%s\\n' {shlex.quote(f'{userName}:{password}')} | chpasswd", sudo=True)
         if commandResult.returnCode == 0:
+            PasswordOperation.complete_initial_user_setup(mgr, userName)
             print(f"Password changed for user {userName}")
             changed = True
             currentState = {'userName': userName, 'password': '<updated>'}
@@ -316,6 +318,33 @@ class PasswordOperation(OperationBase):
             print(f"Error changing password: {stderr}")
 
         return OperationLogRecord(PasswordOperation.PASSWORD, changed, previousState, currentState, errors)
+
+    @staticmethod
+    def complete_initial_user_setup(mgr: BaseManager, userName: str) -> None:
+        """Complete PiOS's pending user setup after assigning a password.
+
+        PiOS stages a temporary account with a nologin shell. Its own helper
+        enables the shell and clears the first-login wizard and SSH banner.
+        Established accounts keep their current shell and boot settings.
+        """
+        pendingSetup = '/etc/ssh/sshd_config.d/rename_user.conf'
+        if not mgr.is_raspi_os() or not mgr.exists(pendingSetup):
+            return
+
+        helper = '/usr/lib/userconf-pi/userconf'
+        if not mgr.exists(helper):
+            raise RuntimeError(f'Cannot complete initial user setup for {userName}: {helper} is missing.')
+
+        user = shlex.quote(userName)
+        # Explicit old/new names keep this account. Empty hash keeps the password
+        # just set by chpasswd, without putting it in the helper's arguments.
+        mgr.run_or_raise(f"{helper} {user} {user} ''", sudo=True,
+                         errorPrefix=f'Could not complete initial user setup for {userName}')
+        account = mgr.run_or_raise(f'getent passwd {user}',
+                                   errorPrefix=f'Could not verify login shell for {userName}')
+        if account.stdout.strip().split(':')[-1] != '/bin/bash' or mgr.exists(pendingSetup):
+            raise RuntimeError(f'Initial user setup for {userName} did not enable bash and clear the setup banner.')
+        print(f'Completed initial Raspberry Pi OS user setup for {userName}.')
 
 
 if __name__ == '__main__':

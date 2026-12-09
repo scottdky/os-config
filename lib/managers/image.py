@@ -62,10 +62,9 @@ class BaseImageManager(BaseManager):
             f'chroot {userspecArg}{shlex.quote(self.mountPath)} '
             f'/usr/bin/{self._qemuStaticBinary} /bin/bash -lc {shlex.quote(command)}'
         )
-        commandResult = self.run_local(chrootCmd, sudo=True)
-        if commandResult.returnCode != 0:
-            print(f"Error: {commandResult.stderr}")
-        return commandResult
+        # Callers interpret the status: probes such as dpkg-query and test
+        # legitimately return nonzero when a package or file is absent.
+        return self.run_local(chrootCmd, sudo=True)
 
     def exists(self, remotePath: str) -> bool:
         if remotePath.startswith('/'):

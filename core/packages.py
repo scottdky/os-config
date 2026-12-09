@@ -88,12 +88,10 @@ class PipPackagesOperation(OperationBase):
                 # We install system-wide intentionally for Kiosk/Embedded OS images.
                 # If managed-environment barriers (--break-system-packages) are active in newer RaspiOS,
                 # they will need to be explicitly bypassed here.
-                res = mgr.run(f"pip3 install {pkg} --break-system-packages", sudo=True)
-                if res.returnCode != 0:
-                    errors.append(f"Failed installing pip pkg {pkg}: {res.stderr}")
-                else:
-                    changed = True
-                    installed_list.append(str(pkg))
+                mgr.run_or_raise(f"pip3 install {pkg} --break-system-packages", sudo=True,
+                                 errorPrefix=f'Failed to install pip package {pkg}')
+                changed = True
+                installed_list.append(str(pkg))
             except Exception as e:
                 errors.append(f"Error installing {pkg}: {str(e)}")
 

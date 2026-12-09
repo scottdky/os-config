@@ -42,11 +42,11 @@ class CommandExecutionError(RuntimeError):
     """
 
     def __init__(self, command: str, sudo: bool, commandResult: CommandResult, errorPrefix: str | None = None) -> None:
-        stderr = commandResult.stderr.strip()
+        output = '\n'.join(part.strip() for part in (commandResult.stderr, commandResult.stdout) if part.strip())
         prefix = f'{errorPrefix}: ' if errorPrefix else ''
         message = (
             f"{prefix}Command failed (code={commandResult.returnCode}, sudo={sudo}): {command}"
-            f"{f'\n{stderr}' if stderr else ''}"
+            f"\n{output or 'No output was produced.'}"
         )
         super().__init__(message)
         self.command = command
@@ -211,9 +211,8 @@ class BaseManager:
         """
         if self.is_pkg_installed(name):
             return False
-        res = self.run(f"DEBIAN_FRONTEND=noninteractive apt-get install -y {shlex.quote(name)}", sudo=True)
-        if res.returnCode != 0:
-            raise RuntimeError(f"Failed to install package {name}: {res.stderr}")
+        self.run_or_raise(f"DEBIAN_FRONTEND=noninteractive apt-get install -y {shlex.quote(name)}", sudo=True,
+                          errorPrefix=f'Failed to install package {name}')
         return True
 
     def remove_pkg(self, name: str, purge: bool = False) -> bool:

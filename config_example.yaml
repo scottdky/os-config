@@ -154,10 +154,12 @@ partition:
   image_expand_mb: 0  # Extra image capacity, added on each run; ignored for cards.
   # Only the last existing partition can grow. size_mb is the amount to add;
   # 0 keeps its current size. Identify it by mount, label, or partition_num.
+  # Use target_size_mb instead of size_mb to set a total size (growth only).
   resize_partitions: []
   # resize_partitions:
   #   - mount: /          # Alternatively: label: rootfs, or partition_num: 2.
   #     size_mb: 2000
+  #     # Or replace size_mb with target_size_mb: 5000 for a 5 GB root.
 
   # Create /home before /data, using positive sizes in MB.
   # For the example below, set image_expand_mb to 3200 with no root resize.

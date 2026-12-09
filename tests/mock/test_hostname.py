@@ -1,3 +1,6 @@
+from pathlib import Path
+import shlex
+
 import pytest
 from core.hostname import HostnameOperation, UsernameOperation, PasswordOperation
 from lib.managers.base import CommandResult
@@ -79,8 +82,73 @@ def test_password_operation(mock_manager):
     record = op.apply(mock_manager, {"password": "newpass"})
 
     assert record.changed is True
-    assert any(cmd for cmd, _ in mock_manager.run_history if "echo 'testuser:newpass' | chpasswd" in cmd)
+    assert any(cmd for cmd, _ in mock_manager.run_history if "printf '%s\\n' testuser:newpass | chpasswd" in cmd)
+    assert not any('userconf-pi/userconf' in cmd for cmd, _ in mock_manager.run_history)
     # Passwords don't have standard idempotency checks via chpasswd
+
+@pytest.mark.parametrize('userName', ['pi', 'scott'])
+def test_password_prompt_names_current_user(mock_manager, monkeypatch, userName):
+    monkeypatch.setattr(UsernameOperation, 'get_current_user', lambda mgr: userName)
+    prompts = []
+    monkeypatch.setattr('getpass.getpass', lambda prompt: prompts.append(prompt) or 'newpass')
+
+    result = PasswordOperation().prompt_missing_values(mock_manager, {'password': {}}, {})
+
+    assert result == {'password': 'newpass'}
+    assert prompts[0] == f'Enter password for user ({userName}): '
+
+
+@pytest.mark.parametrize('shell, clearBanner', [('/bin/bash', True), ('/usr/sbin/nologin', True), ('/bin/bash', False)])
+def test_password_completes_pending_pios_setup_and_verifies_result(mock_manager, monkeypatch, shell, clearBanner):
+    marker = '/etc/ssh/sshd_config.d/rename_user.conf'
+    mock_manager.write_file(marker, 'Banner /usr/share/userconf-pi/sshd_banner\n')
+    mock_manager.write_file('/usr/lib/userconf-pi/userconf', '#!/bin/sh\n')
+    commands = []
+    password = "a'quoted$pass\\word"
+
+    def run(command, sudo=False):
+        commands.append(command)
+        if command.startswith('/usr/lib/userconf-pi/userconf '):
+            assert shlex.split(command) == ['/usr/lib/userconf-pi/userconf', 'pi', 'pi', '']
+            assert sudo
+            assert commands[0].endswith('| chpasswd')
+            if clearBanner:
+                Path(mock_manager._resolve_path(marker)).unlink()
+        if command == 'getent passwd pi':
+            return CommandResult(f'pi:x:1000:1000::/home/pi:{shell}\n', '', 0)
+        return CommandResult('', '', 0)
+
+    monkeypatch.setattr(mock_manager, 'run', run)
+    if shell == '/bin/bash' and clearBanner:
+        record = PasswordOperation.set_pass(mock_manager, 'pi', password)
+        assert record.changed and not record.errors
+        assert password not in str(record)
+    else:
+        with pytest.raises(RuntimeError, match='did not enable bash and clear'):
+            PasswordOperation.set_pass(mock_manager, 'pi', password)
+    assert shlex.split(commands[0]) == ['printf', '%s\\n', f'pi:{password}', '|', 'chpasswd']
+
+
+def test_password_does_not_enable_login_when_password_change_fails(mock_manager, monkeypatch):
+    mock_manager.write_file('/etc/ssh/sshd_config.d/rename_user.conf', 'pending')
+    commands = []
+
+    def run(command, sudo=False):
+        commands.append(command)
+        return CommandResult('', 'password update failed', 1)
+
+    monkeypatch.setattr(mock_manager, 'run', run)
+    record = PasswordOperation.set_pass(mock_manager, 'pi', 'newpass')
+
+    assert not record.changed
+    assert record.errors == ['password update failed']
+    assert len(commands) == 1
+
+
+def test_missing_initial_user_setup_helper_reports_failure(mock_manager):
+    mock_manager.write_file('/etc/ssh/sshd_config.d/rename_user.conf', 'pending')
+    with pytest.raises(RuntimeError, match='userconf is missing'):
+        PasswordOperation.set_pass(mock_manager, 'pi', 'newpass')
 
 @pytest.mark.parametrize("is_image,is_raspi", [(True, True), (True, False), (False, True), (False, False)])
 def test_hostname_four_states(is_image, is_raspi, mock_manager):

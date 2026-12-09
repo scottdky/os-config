@@ -112,6 +112,50 @@ def test_zero_resize_keeps_preparation_size(mock_manager, monkeypatch, targetKin
     assert not mock_manager.exists('/usr/lib/raspi-config/init_resize.sh')
 
 
+def test_total_root_resize_happens_before_home_creation(mock_manager, monkeypatch):
+    import core.partition as cp
+
+    mock_manager.write_file('/boot/firmware/cmdline.txt', 'rootwait resize\n')
+    mock_manager.write_file('/etc/fstab', '')
+    monkeypatch.setattr(cp, 'resolve_partition_num', lambda mgr, p: 2)
+    monkeypatch.setattr(cp, 'is_last_partition', lambda mgr, num: True)
+    monkeypatch.setattr(cp, 'check_partition_exists', lambda mgr, label: False)
+    events = []
+    monkeypatch.setattr(cp, 'expand_partition', lambda mgr, num, **kwargs: events.append((num, kwargs)) or True)
+    monkeypatch.setattr(cp, 'add_partition', lambda mgr, label, **kwargs: events.append(label))
+
+    record = PartitionOperation().apply(mock_manager, {
+        'resize_partitions': [{'mount': '/', 'target_size_mb': 5000}],
+        'add_partitions': [{'label': 'home', 'size_mb': 2000}, {'label': 'data', 'size_mb': 1000}],
+    })
+
+    assert events == [(2, {'target_size_mb': 5000}), 'home', 'data']
+    assert 'Resized partition 2 to 5000MB' in record.currentState
+
+
+def test_total_root_resize_rejects_existing_later_partitions_before_changes(mock_manager, monkeypatch):
+    monkeypatch.setattr('core.partition.resolve_partition_num', lambda mgr, p: 2)
+    monkeypatch.setattr('core.partition.is_last_partition', lambda mgr, num: False)
+    expandImage = Mock()
+    monkeypatch.setattr('core.partition.expand_image_file', expandImage)
+
+    with pytest.raises(ValueError, match='Resize root on a fresh image'):
+        PartitionOperation().apply(mock_manager, {
+            'image_expand_mb': 5500,
+            'resize_partitions': [{'mount': '/', 'target_size_mb': 5000}],
+        })
+
+    assert not mock_manager.exists(DEPLOYMENT_HOLD_PATH)
+    expandImage.assert_not_called()
+
+
+@pytest.mark.parametrize('sizes', [{'target_size_mb': 0}, {'target_size_mb': 5000, 'size_mb': 1000}])
+def test_invalid_total_resize_settings_are_rejected_before_changes(mock_manager, sizes):
+    with pytest.raises(ValueError):
+        PartitionOperation().apply(mock_manager, {'resize_partitions': [{'mount': '/', **sizes}]})
+    assert not mock_manager.exists(DEPLOYMENT_HOLD_PATH)
+
+
 @pytest.mark.parametrize('sizeConfig', [{}, {'size_mb': 0}, {'size_mb': -1}])
 def test_new_partitions_require_preparation_size_before_any_changes(mock_manager, monkeypatch, sizeConfig):
     import core.partition as cp

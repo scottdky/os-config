@@ -112,7 +112,7 @@ def test_finalize_stops_if_removal_fails(mock_manager, capsys):
 def test_core_finalize_recipe_resolves_only_finalization(projectRoot):
     coreConfig = yaml.safe_load((Path(projectRoot) / 'core/config.yaml').read_text())
     recipes = parse_orchestrations_from_config(coreConfig)
-    operations = resolve_operations(recipes['finalize_image'], build_operation_registry())
+    operations = resolve_operations(recipes['finalize_readonly'], build_operation_registry())
 
     assert len(operations) == 1
     assert isinstance(operations[0], DeploymentFinalizeOperation)

@@ -16,6 +16,13 @@ def mock_image_manager(monkeypatch):
     return manager
 
 
+def test_missing_package_probe_is_not_printed_as_an_error(mock_image_manager, monkeypatch, capsys):
+    monkeypatch.setattr(mock_image_manager, 'run_local', lambda *args, **kwargs: CommandResult('', '', 1))
+
+    assert not mock_image_manager.is_pkg_installed('missing-package')
+    assert capsys.readouterr().out == ''
+
+
 # --- Preflight Mountability Tests ---
 
 def test_preflight_rejects_network_backed_image(mock_image_manager, monkeypatch):

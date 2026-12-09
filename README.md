@@ -108,6 +108,10 @@ Start with [core/config.yaml](core/config.yaml) for basic headless PiOS setup. I
 `basic_pi` recipe sets the hostname, changes the existing user's password, sets
 the timezone/locale, enables SSH, installs basic utilities, and applies any
 configured custom files. The defaults use US English and America/Chicago.
+When PiOS initial user setup is still pending, the password operation also runs
+PiOS's user-configuration helper to enable the login shell and clear the setup
+wizard and SSH warning. The account can keep the name `pi`. Later password
+changes leave the account's shell and boot settings alone.
 Separate built-in recipes cover the remaining core operations, including
 partitioning, hardware, display, and read-only setup. They are available even
 without a root `config.yaml`; only the recipe selected in `install.py` runs.
@@ -159,7 +163,12 @@ Run the `partitions` recipe before preparation boots even if keeping the stock
 layout: empty partition lists still perform this preparation. New partitions
 require a positive `size_mb`; a resize entry with `size_mb: 0` leaves the existing
 partition unchanged during preparation on both images and SD cards. Positive
-resize amounts still add the requested preparation space.
+resize amounts still add the requested preparation space. To grow to a total size
+instead, use `target_size_mb: 5000` for a 5 GB partition (decimal MB), without a
+`size_mb` entry. Shrinking is not supported. Resize root on a fresh image before
+creating `/home` and `/data`; existing later partitions cannot be moved by this
+operation. Allocate enough `image_expand_mb` for root growth as well as any new
+partitions.
 
 When creating a separate `/home`, set `copy_source: /home` to preserve the
 existing user files. Setup copies those files before mounting the new partition
