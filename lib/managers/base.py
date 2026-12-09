@@ -557,28 +557,14 @@ class BaseManager:
             result = subprocess.run(commandArgs, capture_output=True, text=True, check=False)
             return CommandResult(result.stdout, result.stderr, result.returncode)
 
-        def _requires_auth(stderr: str) -> bool:
-            lowerStderr = stderr.lower()
-            return (
-                'a password is required' in lowerStderr or
-                'no tty present and no askpass program specified' in lowerStderr or
-                'sudo: authentication is required' in lowerStderr
-            )
-
         effectiveAllowInteractiveSudo = self.allowInteractiveSudo if allowInteractiveSudo is None else allowInteractiveSudo
 
         try:
-            sudoCheckResult = _exec(['sudo', '-n', 'true'])
-            if sudoCheckResult.returnCode == 0:
-                return sudoCheckResult
-
-            if not _requires_auth(sudoCheckResult.stderr) or not effectiveAllowInteractiveSudo:
-                return sudoCheckResult
-
-            refreshResult = _exec(['sudo', '-v'])
-            if refreshResult.returnCode != 0:
-                stderr = refreshResult.stderr.strip() or 'sudo authentication failed (sudo -v)'
-                return CommandResult(refreshResult.stdout, stderr, refreshResult.returnCode)
+            if effectiveAllowInteractiveSudo:
+                # Sudo decides whether to prompt; only its exit status matters.
+                refreshResult = subprocess.run(['sudo', '-v'], check=False)
+                if refreshResult.returncode != 0:
+                    return CommandResult('', 'sudo authentication failed (sudo -v)', refreshResult.returncode)
 
             return _exec(['sudo', '-n', 'true'])
         except Exception as e:

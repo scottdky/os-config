@@ -73,17 +73,13 @@ def checkSudo():
 
 @pytest.fixture(scope="session")
 def checkQemu():
-    """Ensure qemu-arm-static is available."""
-    result = subprocess.run(
-        ["which", "qemu-arm-static"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
+    """Check for a QEMU user executable; the manager checks architecture/linking."""
+    candidates = ('qemu-aarch64-static', 'qemu-aarch64', 'qemu-arm-static', 'qemu-arm')
+    if not any(shutil.which(binary) for binary in candidates):
         pytest.skip(
-            "qemu-arm-static not found. Install with:\n"
-            "  sudo apt-get install qemu-user-static"
+            "QEMU user executables not found. Install with:\n"
+            "  sudo apt-get install qemu-user qemu-user-binfmt\n"
+            "On older Debian/Ubuntu releases, install qemu-user-static instead."
         )
 
 

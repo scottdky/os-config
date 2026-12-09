@@ -5,10 +5,12 @@ Comprehensive integration tests for ImageFileManager and SDCardManager using rea
 ## Prerequisites
 
 - **Sudo access**: All integration tests require root privileges
-- **qemu-user-static**: Required for ARM chroot execution
+- **QEMU user emulation**: Required on the preparation computer for ARM chroot execution.
+  On Ubuntu 26.04 or Debian Trixie:
   ```bash
-  sudo apt-get install qemu-user-static
+  sudo apt-get install qemu-user qemu-user-binfmt
   ```
+  On older Debian/Ubuntu releases, install `qemu-user-static` instead.
 - **Test image**: Download or create a Raspberry Pi test image
 
 ## Setup
@@ -165,7 +167,7 @@ The test process should run as your normal user. Privileged operations run via `
 Check these prerequisites:
 - `sudo -v` succeeds
 - `tests/integration/fixtures/raspios-lite-test.img` exists
-- if running chroot tests: `qemu-arm-static` is installed and `--include-chroot-tests` is provided
+- if running chroot tests: QEMU user emulation is installed and `--include-chroot-tests` is provided
 - for chroot command tests: mounted image includes `/bin/bash` (full rootfs image, not partition-only/minimal fixtures)
 
 ### "Safe mode shows skips for loopback tests"
@@ -194,8 +196,10 @@ cd tests/
 ../env/bin/python -m pytest integration/test_image_manager.py::TestImageManagerIntegration::test_chroot_execution -m integration --include-chroot-tests -v
 ```
 
-### "qemu-arm-static not found"
-Install with: `sudo apt-get install qemu-user-static`
+### QEMU executable not found
+On Ubuntu 26.04 or Debian Trixie, install `qemu-user` and `qemu-user-binfmt`.
+On older releases, install `qemu-user-static`. Both executable naming conventions
+are supported: `qemu-aarch64[-static]` for 64-bit PiOS and `qemu-arm[-static]` for 32-bit PiOS.
 
 ### Stuck mounts
 Run `sudo ./cleanup_all.sh` to force cleanup.

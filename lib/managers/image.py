@@ -41,8 +41,12 @@ class BaseImageManager(BaseManager):
 
         self._validate_target()
         self._perform_mount()
-        self._setup_qemu()
-        mount_data_partitions(self)
+        try:
+            self._setup_qemu()
+            mount_data_partitions(self)
+        except (Exception, KeyboardInterrupt):
+            self.close()
+            raise
         return self
 
     def is_os_image(self) -> bool:
@@ -236,31 +240,36 @@ class BaseImageManager(BaseManager):
             print(f"Warning: Exception restoring ld.so.preload: {e}")
 
     def _setup_qemu(self) -> None:
-        try:
-            self._qemuStaticBinary = self._detect_qemu_static_binary()
-            stdout, _, code = self.run_local(f'which {shlex.quote(self._qemuStaticBinary)}')
-            if code != 0:
-                print(
-                    f"Warning: {self._qemuStaticBinary} not found. "
-                    "Install with: apt-get install qemu-user-static"
-                )
-                return
+        legacyBinary = self._detect_qemu_static_binary()
+        modernBinary = legacyBinary.removesuffix('-static')
+        qemuPath = shutil.which(legacyBinary) or shutil.which(modernBinary)
+        if not qemuPath:
+            raise RuntimeError(
+                f"Neither {legacyBinary} nor {modernBinary} was found. "
+                "On the preparation computer, install: sudo apt-get install qemu-user qemu-user-binfmt. "
+                "On older Debian/Ubuntu releases, install qemu-user-static instead."
+            )
 
-            qemuPath = stdout.strip()
-            if qemuPath:
-                destPath = os.path.join(self.mountPath, f'usr/bin/{self._qemuStaticBinary}')
-                destDirResult = self._ensure_local_directory(os.path.dirname(destPath), sudo=True)
-                if destDirResult.returnCode != 0:
-                    print(f"Warning: Could not create QEMU destination directory: {destDirResult.stderr}")
-                    return
-                _, _, copyCode = self.run_local(
-                    f'rsync -aq {shlex.quote(qemuPath)} {shlex.quote(destPath)}',
-                    sudo=True
-                )
-                if copyCode != 0:
-                    self.run_local(f'cp {shlex.quote(qemuPath)} {shlex.quote(destPath)}', sudo=True)
-        except Exception as e:
-            print(f"Warning: Could not setup QEMU: {e}")
+        # Recent packages omit '-static'; older unsuffixed binaries may need
+        # host libraries that are unavailable inside the Pi image.
+        headers = self.run_local(f'LC_ALL=C readelf -lW {shlex.quote(qemuPath)}')
+        if headers.returnCode != 0:
+            raise RuntimeError(f"Could not inspect QEMU executable {qemuPath}: {headers.stderr}")
+        if any(line.split()[:1] == ['INTERP'] for line in headers.stdout.splitlines()):
+            raise RuntimeError(
+                f"{qemuPath} is dynamically linked; image setup requires a static QEMU executable. "
+                "On older Debian/Ubuntu releases, install qemu-user-static."
+            )
+
+        self._qemuStaticBinary = os.path.basename(qemuPath)
+        destPath = os.path.join(self.mountPath, f'usr/bin/{self._qemuStaticBinary}')
+        destDirResult = self._ensure_local_directory(os.path.dirname(destPath), sudo=True)
+        if destDirResult.returnCode != 0:
+            raise RuntimeError(f"Could not create QEMU destination directory: {destDirResult.stderr}")
+        # Copy the executable itself, including when the host path is a symlink.
+        copyResult = self.run_local(f'cp -L {shlex.quote(qemuPath)} {shlex.quote(destPath)}', sudo=True)
+        if copyResult.returnCode != 0:
+            raise RuntimeError(f"Could not copy QEMU into the image: {copyResult.stderr}")
 
     def _detect_qemu_static_binary(self) -> str:
         targetBashPath = os.path.join(self.mountPath, 'usr/bin/bash')

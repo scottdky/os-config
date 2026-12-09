@@ -2,8 +2,10 @@
 
 import os
 import sys
+from pathlib import Path
 
 import pytest
+import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
@@ -26,6 +28,26 @@ def test_build_operation_registry_discovers_core_operations():
     assert 'region' in registry
     assert {'hostname', 'username', 'password'}.issubset(set(registry['hostname'].keys()))
     assert {'timezone', 'locale'}.issubset(set(registry['region'].keys()))
+
+
+@pytest.mark.unit
+def test_builtin_recipes_cover_all_core_operations(projectRoot):
+    """Every core operation is available in a recipe without a user config."""
+    configPath = Path(projectRoot) / 'core/config.yaml'
+    recipes = parse_orchestrations_from_config(yaml.safe_load(configPath.read_text()))
+    registry = build_operation_registry()
+    covered = {
+        (op.moduleName, op.name)
+        for specs in recipes.values()
+        for op in resolve_operations(specs, registry)
+    }
+    coreOperations = {
+        (op.moduleName, op.name)
+        for operations in registry.values()
+        for op in operations.values()
+        if type(op).__module__.startswith('core.')
+    }
+    assert coreOperations <= covered
 
 
 @pytest.mark.unit

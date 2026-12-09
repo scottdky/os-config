@@ -201,7 +201,7 @@ orchestrations:
   usb_automount:
     mount_usb: ["Mount USB Service"]
 
-  partitions:
+  create_partitions:
     # Create the partitions and hold expansion during preparation boots.
     core: [partition]
 

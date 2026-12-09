@@ -2,7 +2,7 @@ import os
 import sys
 import pytest
 import yaml
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 # Add project root to sys.path so we can import lib
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
@@ -104,6 +104,34 @@ def test_config_override_hierarchy(clean_env):
     assert section["core_val"] == "core"
     assert section["root_val"] == "root"
     assert section["common_val"] == "root"
+
+
+def test_installer_lists_root_recipes_from_another_working_directory(clean_env, monkeypatch):
+    """Root recipes reach the installer menu alongside inherited core recipes."""
+    import install
+
+    (clean_env / "core/config.yaml").write_text(
+        "orchestrations:\n  basic_pi:\n    hostname: [hostname]\n",
+        encoding="utf-8",
+    )
+    (clean_env / "config.yaml").write_text(
+        "orchestrations:\n  image_test:\n    core: [partition]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(clean_env / "core")
+    seenChoices = []
+
+    def select_recipe(choices, *args, **kwargs):
+        seenChoices.extend(choices)
+        return None
+
+    monkeypatch.setattr(install, "get_single_selection", select_recipe)
+    # Use a fake target and exit at the menu without running any operations.
+    monkeypatch.setattr(install, "interactive_create_manager", MagicMock())
+    install.run_install_cli()
+
+    assert "basic_pi" in seenChoices
+    assert "image_test" in seenChoices
 
 
 def test_load_config_returns_yaml_values(monkeypatch):

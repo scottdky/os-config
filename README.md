@@ -4,13 +4,75 @@ Multi-location OS management for localhost, remote SSH, and ARM images/SD cards.
 
 ## Setup
 
-Create a virtual environment and install dependencies:
+### Linux Host Packages
+
+For the full image/SD-card preparation workflow on Ubuntu 26.04 or Debian 13
+(Trixie), install these packages on the **Linux preparation computer**:
+
+```bash
+sudo apt-get update
+sudo apt-get install \
+  python3 python3-venv ca-certificates \
+  sudo bash coreutils mawk sed ncurses-bin \
+  util-linux mount udev procps \
+  binutils parted e2fsprogs rsync lsof \
+  qemu-user qemu-user-binfmt
+```
+
+Many of the basic system utilities will already be installed.
+
+| Packages | Used for |
+|---|---|
+| `python3`, `python3-venv`, `ca-certificates` | Run the installer, create its Python environment, and download dependencies over HTTPS |
+| `sudo`, `bash`, `coreutils`, `mawk`, `sed` | Run privileged commands and the image mount/unmount scripts; provide file utilities and `chroot` |
+| `ncurses-bin` | Provide `tput` for the interactive terminal menu |
+| `util-linux`, `mount`, `udev` | Attach images as loop devices, inspect and mount partitions, and wait for device changes |
+| `parted`, `e2fsprogs` | Create/resize partitions and create, check, or resize ext4 filesystems |
+| `rsync` | Copy existing files into new partitions while preserving ownership and permissions |
+| `lsof`, `procps` | Find and stop processes holding mounts open during forced cleanup |
+| `binutils` | Provide `readelf` to identify the target architecture and check the QEMU executable |
+| `qemu-user`, `qemu-user-binfmt` | Execute ARM programs from the Pi image, including programs launched by other ARM programs |
+
+QEMU runs the image's existing ARM binaries; **no ARM cross-compiler is needed**.
+On these releases, `qemu-user` provides static executables named `qemu-aarch64`
+(64-bit ARM) and `qemu-arm` (32-bit ARM); see the
+[Ubuntu package file list](https://packages.ubuntu.com/resolute-updates/amd64/qemu-user/filelist).
+On older Debian/Ubuntu releases, use `qemu-user-static` in place of the two QEMU
+packages above. The installer accepts both naming conventions and requires a
+statically linked executable.
+
+These are host dependencies. The YAML `packages.apt` settings install packages
+into the selected target OS, so they do not replace this host setup when working
+on an image or SD card.
+
+Optional host packages:
+
+- `wget` and `xz-utils`: download and extract PiOS `.img.xz` files; also used by
+  the integration test setup helper's download option.
+- `dosfstools`: create the FAT boot partition when the integration test setup
+  helper builds a minimal test image. Not needed to mount an existing PiOS image.
+- `f2fs-tools`: create partitions configured with `fs: f2fs`. The default ext4
+  layout does not need this package; the final partition must remain ext4 for
+  deployment expansion.
+
+Install only the optional packages you intend to use, for example:
+
+```bash
+sudo apt-get install wget xz-utils dosfstools
+```
+
+### Python Environment
+
+Create a virtual environment and install the Python dependencies:
 
 ```bash
 python3 -m venv env
 source env/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
+
+Run the installer from this environment as your normal user with sudo privileges;
+it requests sudo authentication when needed.
 
 ## Operations
 
@@ -46,6 +108,9 @@ Start with [core/config.yaml](core/config.yaml) for basic headless PiOS setup. I
 `basic_pi` recipe sets the hostname, changes the existing user's password, sets
 the timezone/locale, enables SSH, installs basic utilities, and applies any
 configured custom files. The defaults use US English and America/Chicago.
+Separate built-in recipes cover the remaining core operations, including
+partitioning, hardware, display, and read-only setup. They are available even
+without a root `config.yaml`; only the recipe selected in `install.py` runs.
 
 [config_example.yaml](config_example.yaml) documents every core operation and its
 settings, with optional recipes for hardware, display, and other features. Copy
@@ -225,9 +290,16 @@ python install.py
 This CLI:
 - Loads merged config from `core/**/config.yaml`, `plugins/**/config.yaml`, and root `config.yaml`
 - Dynamically discovers available operations from `OperationBase` subclasses under `core` and `plugins`
-- Lists orchestration names defined in config
+- Selects the target first: local, SSH, image file, or SD card
+- Lists orchestration names in merged configuration order
 - Provides a `custom (manual operation selection)` option to select multiple operations interactively
 - Runs two phases: gather all required configs first, then execute all selected operations
+- Returns to the recipe menu after each successful run, keeping the same target open until Exit
+
+Recipes with the same name merge across config files. A different name adds a
+menu entry, even if it selects the same operations. For example, a root recipe
+named `create_partitions` appears alongside the built-in `partitions` recipe;
+both use the merged `partition:` settings.
 
 An orchestration is a named, ordered recipe. Only the selected recipe runs.
 Recipes in the complete example collectively cover all core operations; they

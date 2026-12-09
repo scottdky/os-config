@@ -15,44 +15,44 @@ from lib.orchestration import (
 
 
 def run_install_cli() -> None:
-    """Run interactive install orchestration selection and execution flow."""
+    """Select a target, then run recipes against it until the user exits."""
 
     mergedConfig = load_merged_config()
     registry = build_operation_registry()
     definedOrchestrations = parse_orchestrations_from_config(mergedConfig)
 
-    choices = list(sorted(definedOrchestrations.keys()))
+    choices = list(definedOrchestrations.keys())
     customLabel = 'custom (manual operation selection)'
     choices.append(customLabel)
 
-    while True:
-        selectedIdx = get_single_selection(choices, 'Select orchestration to run:', addExit='Exit')
-        if selectedIdx is None:
-            print('No orchestration selected. Exiting.')
-            return
+    manager = interactive_create_manager()
+    if manager is None:
+        print('No target selected. Exiting.')
+        return
 
-        selectedChoice = choices[selectedIdx]
-
-        if selectedChoice == customLabel:
-            operations = choose_custom_operations(registry)
-            if not operations:
-                print('No operations selected. Returning to main menu.')
-                continue
-            selectedName = 'custom'
-        else:
-            specs = definedOrchestrations.get(selectedChoice, [])
-            operations = resolve_operations(specs, registry)
-            if not operations:
-                print(f'Orchestration {selectedChoice} has no valid operations. Exiting.')
+    with manager as mgr:
+        while True:
+            selectedIdx = get_single_selection(choices, 'Select orchestration to run:', addExit='Exit')
+            if selectedIdx is None:
+                print('Exiting installer.')
                 return
-            selectedName = selectedChoice
 
-        manager = interactive_create_manager()
-        if manager is None:
-            print('No manager selected. Exiting.')
-            return
+            selectedChoice = choices[selectedIdx]
 
-        with manager as mgr:
+            if selectedChoice == customLabel:
+                operations = choose_custom_operations(registry)
+                if not operations:
+                    print('No operations selected. Returning to orchestration menu.')
+                    continue
+                selectedName = 'custom'
+            else:
+                specs = definedOrchestrations.get(selectedChoice, [])
+                operations = resolve_operations(specs, registry)
+                if not operations:
+                    print(f'Orchestration {selectedChoice} has no valid operations. Exiting.')
+                    return
+                selectedName = selectedChoice
+
             preflight_failed = False
             for op in operations:
                 compatible, error_msg = op.is_manager_compatible(mgr)
@@ -63,11 +63,13 @@ def run_install_cli() -> None:
                     preflight_failed = True
 
             if preflight_failed:
-                print("Preflight check failed. Aborting.")
-                return
+                print("Recipe is incompatible with this target. Returning to orchestration menu.")
+                continue
 
-            run_operations_with_manager(mgr, operations, selectedName)
-        return
+            report = run_operations_with_manager(mgr, operations, selectedName)
+            if report.hasErrors or report.hasFatal:
+                print('Operation errors reported. Exiting installer.')
+                return
 
 
 if __name__ == '__main__':

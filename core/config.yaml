@@ -1,4 +1,4 @@
-# Shared defaults for a basic headless Raspberry Pi OS Lite setup.
+# Basic Raspberry Pi OS Lite settings and recipes for all core operations.
 # This file is loaded automatically. Override settings in root config.yaml.
 # See config_example.yaml for every core operation and its supported settings.
 # Settings do nothing until their operation is selected in a recipe or menu.
@@ -32,15 +32,52 @@ custom_files:
   files: []  # Add individual file mappings or inline content in root config.yaml.
 
 orchestrations:
+  # Select one recipe in install.py; only that recipe runs.
   basic_pi:
     hostname: [hostname, password]
     region: [timezone, locale]
     network: [ssh]
     packages: [apt]
     custom_files: [files]
-    # Wi-Fi, hardware, display, partitioning, and read-only setup are optional.
+
+  rename_user:
+    hostname: [username]
+
+  change_pwd:
+    hostname: [password]
+
+  wifi:
+    network: [wifi]
+
+  hardware_setup:
+    hardware: [i2c, spi, udev, power_toggle, custom_config]
+
+  serial_ports:
+    serialport: [hardware_uart, bluetooth_mapping, serial_console]
+
+  external_clock:
+    rtc: [rtc]
+
+  python_packages:
+    packages: [pip]
+
+  display:
+    splashscreen: [splashscreen]
+    kiosk: [kiosk, screendimmer]
+
+  usb_automount:
+    mount_usb: ["Mount USB Service"]
+
+  create_partitions:
+    # Run before preparation boots; sizes and layout go under partition:.
+    core: [partition]
+
+  read_only:
+    # Stage read-only setup after other customization.
+    readonly: [readonly]
 
   # Run separately on the captured image after preparation boots are finished.
-  # Removes /etc/os-config/hold-deployment; reports if it is already absent.
-  finalize_image:
+  # Removes /etc/os-config/hold-deployment, allowing expansion and read-only
+  # activation on the next boot. Reports if the marker is already absent.
+  finalize_readonly:
     deployment: [finalize]
