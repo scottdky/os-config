@@ -365,7 +365,7 @@ def _print_report(report: OperationRunReport) -> None:
             if not record.changed:
                 print(f"- {record.operationName}: {record.summary()}")
     if errors:
-        print('Encountered errors during hostname setup:')
+        print('Encountered errors during operation setup:')
         for record in records:
             if record.errors:
                 for error in record.errors:

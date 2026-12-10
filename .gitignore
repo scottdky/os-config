@@ -57,3 +57,5 @@ raspi_config
 raspios.img
 raspi-config
 plugins/
+config.yaml
+

@@ -117,6 +117,22 @@ def test_installer_target_cancel_exits_before_recipe_menu(installer_session, mon
 
 
 @pytest.mark.mock
+def test_installer_connection_failure_exits_cleanly(installer_session, monkeypatch, capsys):
+    manager, _, runRecipe, _ = installer_session
+    manager.__enter__.side_effect = ConnectionError("Cannot resolve SSH hostname 'testpi'.")
+    menu = mock.Mock()
+    monkeypatch.setattr(install, 'get_single_selection', menu)
+
+    with pytest.raises(SystemExit) as error:
+        install.main()
+
+    assert error.value.code == 1
+    assert capsys.readouterr().out == "Error: Cannot resolve SSH hostname 'testpi'.\n"
+    menu.assert_not_called()
+    runRecipe.assert_not_called()
+
+
+@pytest.mark.mock
 def test_installer_custom_cancel_and_incompatible_recipe_return_to_menu(installer_session, monkeypatch):
     manager, selectTarget, runRecipe, operation = installer_session
     operation.is_manager_compatible.side_effect = [(False, 'Unsupported target'), (True, '')]

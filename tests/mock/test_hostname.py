@@ -4,6 +4,7 @@ import shlex
 import pytest
 from core.hostname import HostnameOperation, UsernameOperation, PasswordOperation
 from lib.managers.base import CommandResult
+from lib.orchestration import run_operations_with_manager
 
 def test_hostname_operation_offline_image(mock_manager):
     # Mock offline image
@@ -95,7 +96,39 @@ def test_password_prompt_names_current_user(mock_manager, monkeypatch, userName)
     result = PasswordOperation().prompt_missing_values(mock_manager, {'password': {}}, {})
 
     assert result == {'password': 'newpass'}
-    assert prompts[0] == f'Enter password for user ({userName}): '
+    assert prompts == [f'Enter password for user ({userName}) (press Enter to keep current password): ',
+                       'Confirm value: ']
+
+
+def test_password_enter_keeps_existing_password(mock_manager, monkeypatch):
+    monkeypatch.setattr(UsernameOperation, 'get_current_user', lambda mgr: 'pi')
+    monkeypatch.setattr('lib.config.load_config', lambda module: {'password': ''})
+    prompts = []
+    monkeypatch.setattr('getpass.getpass', lambda prompt: prompts.append(prompt) or '')
+
+    report = run_operations_with_manager(mock_manager, [PasswordOperation()], 'password')
+
+    assert len(prompts) == 1
+    assert len(report.records) == 1
+    assert not report.records[0].changed
+    assert not report.records[0].errors
+    assert 'Password unchanged for user pi' in report.records[0].currentState
+    assert not any('chpasswd' in cmd or 'userconf-pi' in cmd for cmd, _ in mock_manager.run_history)
+
+
+def test_password_pending_pios_setup_requires_new_password(mock_manager, monkeypatch):
+    mock_manager.is_raspi_os = lambda: True
+    mock_manager.write_file('/etc/ssh/sshd_config.d/rename_user.conf', 'pending')
+    monkeypatch.setattr(UsernameOperation, 'get_current_user', lambda mgr: 'pi')
+    answers = iter(['', 'newpass', 'mismatch', 'newpass', 'newpass'])
+    prompts = []
+    monkeypatch.setattr('getpass.getpass', lambda prompt: prompts.append(prompt) or next(answers))
+
+    result = PasswordOperation().prompt_missing_values(mock_manager, {'password': ''}, {})
+
+    assert result == {'password': 'newpass'}
+    assert prompts == ['Enter password for user (pi): ', 'Enter password for user (pi): ',
+                       'Confirm value: ', 'Enter password for user (pi): ', 'Confirm value: ']
 
 
 @pytest.mark.parametrize('shell, clearBanner', [('/bin/bash', True), ('/usr/sbin/nologin', True), ('/bin/bash', False)])

@@ -242,6 +242,57 @@ def test_wifi_prompt_preserves_spaces_and_accepts_open_network(wifi_image, monke
     assert op.gather_config(wifi_image)['wifi_password'] == ''
 
 
+@pytest.mark.parametrize('saved, expected', [('Office', 'Office'), (r'\sOffice\\Wi-Fi\s', ' Office\\Wi-Fi ')])
+@pytest.mark.parametrize('hostCanSeeProfile', [True, False])
+def test_wifi_prompt_uses_saved_image_ssid(wifi_image, monkeypatch, saved, expected, hostCanSeeProfile):
+    content = PROFILE.replace('ssid=TestNetwork', f'ssid={saved}')
+    wifi_image.write_file(WiFiOperation.CONNECTION_PATH, content)
+    if not hostCanSeeProfile:
+        # Model a root-owned 0700 directory: the host cannot stat the file,
+        # while a privileged read inside the target succeeds.
+        original_exists = wifi_image.exists
+        monkeypatch.setattr(wifi_image, 'exists',
+                            lambda path: False if path == WiFiOperation.CONNECTION_PATH else original_exists(path))
+        wifi_image.mock_run_results[f'cat {WiFiOperation.CONNECTION_PATH}'] = CommandResult(content, '', 0)
+    prompts = []
+    monkeypatch.setattr('builtins.input', lambda prompt: prompts.append(prompt) or '')
+
+    values = WiFiOperation().prompt_missing_values(wifi_image, {'wifi_ssid': ''}, {})
+
+    assert values == {'wifi_ssid': expected}
+    assert prompts == [f'Enter Wi-Fi SSID (press Enter to keep default: {expected}): ']
+    assert (f'cat {WiFiOperation.CONNECTION_PATH}', True) in wifi_image.run_history
+    assert not any(cmd.startswith('iwgetid') for cmd, _ in wifi_image.run_history)
+
+
+def test_wifi_repeat_does_not_rewrite_profile_hidden_from_host(wifi_image, monkeypatch):
+    op = WiFiOperation()
+    configs = {'wifi_country': 'US', 'wifi_ssid': 'TestNetwork', 'wifi_password': 'TestPassword'}
+    assert op.apply(wifi_image, configs).changed
+    original_exists = wifi_image.exists
+    monkeypatch.setattr(wifi_image, 'exists',
+                        lambda path: False if path == WiFiOperation.CONNECTION_PATH else original_exists(path))
+    wifi_image.mock_run_results[f'cat {WiFiOperation.CONNECTION_PATH}'] = CommandResult(PROFILE, '', 0)
+
+    def unexpected_write(*args, **kwargs):
+        pytest.fail('Unchanged Wi-Fi configuration should not be rewritten.')
+
+    monkeypatch.setattr(wifi_image, 'write_file', unexpected_write)
+    record = op.apply(wifi_image, configs)
+    assert not record.changed
+    assert not record.errors
+
+
+def test_wifi_prompt_without_saved_ssid_has_no_empty_default(wifi_image, monkeypatch):
+    prompts = []
+    monkeypatch.setattr('builtins.input', lambda prompt: prompts.append(prompt) or 'Office')
+
+    values = WiFiOperation().prompt_missing_values(wifi_image, {'wifi_ssid': ''}, {})
+
+    assert values == {'wifi_ssid': 'Office'}
+    assert prompts == ['Enter Wi-Fi SSID: ']
+
+
 def test_wifi_image_missing_nmcli_is_clear_failure(wifi_image):
     wifi_image.mock_run_results['command -v nmcli'] = CommandResult('', '', 1)
     record = WiFiOperation().apply(wifi_image, {

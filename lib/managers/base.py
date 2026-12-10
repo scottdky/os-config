@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any
@@ -197,6 +198,11 @@ class BaseManager:
         res = self.run(f"dpkg-query -W -f='${{Status}}' {shlex.quote(name)} 2>/dev/null", sudo=False)
         return "install ok installed" in res.stdout
 
+    @contextmanager
+    def network_access(self):
+        """Provide networking for downloads; running targets already have it."""
+        yield
+
     def install_pkg(self, name: str) -> bool:
         """Installs a Debian package if it is not already installed.
 
@@ -211,8 +217,9 @@ class BaseManager:
         """
         if self.is_pkg_installed(name):
             return False
-        self.run_or_raise(f"DEBIAN_FRONTEND=noninteractive apt-get install -y {shlex.quote(name)}", sudo=True,
-                          errorPrefix=f'Failed to install package {name}')
+        with self.network_access():
+            self.run_or_raise(f"DEBIAN_FRONTEND=noninteractive apt-get install -y {shlex.quote(name)}", sudo=True,
+                              errorPrefix=f'Failed to install package {name}')
         return True
 
     def remove_pkg(self, name: str, purge: bool = False) -> bool:
@@ -376,66 +383,49 @@ class BaseManager:
         self.write_file(backupPath, existing_content, sudo=sudo)
         self._backed_up_files.add(remotePath)
 
-    def append(self, remotePath: str, content: str | list[str], sudo: bool = False) -> None:
-        """
-        Append content to a remote file (only if not existing),
-        or uncomment if present but commented out.
+    def append(self, remotePath: str, content: str | list[str], sudo: bool = False) -> bool:
+        """Append each complete string only if it is not already present.
+
+        A multiline string is one block: its lines and blank lines stay together.
+        List items are independent strings, so join a list of shell statements
+        with newlines before passing it as one block. For a single-line string,
+        a matching commented line is uncommented instead of appending a new line.
 
         Args:
             remotePath (str): Path to the target file on the remote system.
-            content (str | list[str]): Content to append or uncomment.
+            content (str | list[str]): One text block or a list of independent blocks.
             sudo (bool, optional): Whether to use elevated privileges. Defaults to False.
+
+        Returns:
+            bool: True if the file changed, False if no update was needed.
         """
-        if isinstance(content, str):
-            lines_to_add = [l for l in content.splitlines() if l.strip()]
-        else:
-            lines_to_add = [l for l in content if l.strip()]
+        blocks = [content] if isinstance(content, str) else content
+        existing_content = self.read_file(remotePath, sudo=sudo) if self.exists(remotePath) else ''
+        updated = existing_content
 
-        if not lines_to_add:
-            return
-
-        existing_content = ''
-        if self.exists(remotePath):
-            existing_content = self.read_file(remotePath, sudo=sudo)
-
-        existing_lines = existing_content.splitlines()
-        modified = False
-
-        for line in lines_to_add:
-            if line in existing_lines:
+        for text in blocks:
+            if not text.strip():
+                continue
+            block = text if text.endswith('\n') else text + '\n'
+            separated = updated if not updated or updated.endswith('\n') else updated + '\n'
+            # Require whole lines, and recognize a block at EOF without a newline.
+            if '\n' + block in '\n' + separated:
                 continue
 
-            escape_line = re.escape(line)
-            pattern = re.compile(r'^\s*#\s*' + escape_line + r'\s*$')
+            line = text.removesuffix('\n')
+            if '\n' not in line:
+                pattern = re.compile(r'^[^\S\n]*#[^\S\n]*' + re.escape(line) + r'[^\S\n]*$', re.MULTILINE)
+                uncommented, count = pattern.subn(lambda match: line, updated, count=1)
+                if count:
+                    updated = uncommented
+                    continue
 
-            found_commented = False
-            for i, existing_line in enumerate(existing_lines):
-                if pattern.match(existing_line):
-                    existing_lines[i] = line
-                    modified = True
-                    found_commented = True
-                    #print(f"Uncommented line in {remotePath}: {line.strip()[:50]}...")
-                    break
+            updated = separated + block
 
-            if found_commented:
-                continue
-
-            existing_lines.append(line)
-            modified = True
-            #print(f"Appended to {remotePath}: {line.strip()[:50]}...")
-
-        if modified:
-            new_content = '\n'.join(existing_lines) + '\n'
-            fd, temp_path = tempfile.mkstemp()
-            try:
-                with os.fdopen(fd, 'w') as f:
-                    f.write(new_content)
-                self.put(temp_path, remotePath, sudo=sudo)
-            finally:
-                if os.path.exists(temp_path):
-                    os.remove(temp_path)
-        else:
-            pass #print(f"No changes made to {remotePath}")
+        if updated == existing_content:
+            return False
+        self.write_file(remotePath, updated, sudo=sudo)
+        return True
 
     def sed(self, remotePath: str, before: str, after: str, useRegex: bool = False,
             limit: int = 0, backup: str = '.bak', sudo: bool = False) -> None:

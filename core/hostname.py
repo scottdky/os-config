@@ -35,7 +35,7 @@ from typing import Any
 # pylint: disable=wrong-import-position
 sys.path.append(str(Path(__file__).resolve().parents[1])) # PROJECT_ROOT
 from lib.managers import BaseManager
-from lib.operations import OperationBase, OperationLogRecord, OperationPipeline
+from lib.operations import OperationBase, OperationLogRecord, OperationPipeline, OperationAbortedError
 # pylint: enable=wrong-import-position
 
 
@@ -270,8 +270,13 @@ class PasswordOperation(OperationBase):
             return {}
 
         userName = UsernameOperation.get_current_user(mgr)
+        pendingSetup = mgr.is_raspi_os() and mgr.exists('/etc/ssh/sshd_config.d/rename_user.conf')
         prompt = f"{self.REQUIRED_CONFIGS['prompt']} ({userName})"
-        password = self._prompt_secure_value(prompt)
+        if not pendingSetup:
+            prompt += ' (press Enter to keep current password)'
+        password = self._prompt_secure_value(prompt, allowEmpty=not pendingSetup)
+        if password == '':
+            raise OperationAbortedError(f'Password unchanged for user {userName}.')
         return {self.PASSWORD: password}
 
     def apply(self, mgr: BaseManager, configs: dict[str, Any]) -> OperationLogRecord:

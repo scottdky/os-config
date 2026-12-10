@@ -239,13 +239,15 @@ class OperationBase(ABC):
         return input(OperationBase._get_prompt_text(prompt, defaultValue))
 
     @staticmethod
-    def _prompt_secure_value(prompt: str) -> str:
-        """Prompt for secure value with confirmation."""
+    def _prompt_secure_value(prompt: str, allowEmpty: bool = False) -> str:
+        """Prompt for a secret, confirming new values and optionally accepting Enter."""
         prompt = OperationBase._get_prompt_text(prompt, '')
 
         while True:
             value = getpass.getpass(prompt)
             if value == '':
+                if allowEmpty:
+                    return ''
                 print('Error: a string value is required.')
                 continue
             if value == getpass.getpass('Confirm value: '):

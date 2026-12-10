@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
 
-from .base import BaseManager, CommandResult, DEFAULT_MOUNT_PATH
+from .base import BaseManager, CommandResult, CommandExecutionError, DEFAULT_MOUNT_PATH
 from .util import get_single_selection
 
 
@@ -71,6 +71,36 @@ class BaseImageManager(BaseManager):
             remotePath = remotePath[1:]
         destPath = os.path.join(self.mountPath, remotePath)
         return os.path.exists(destPath)
+
+    @contextmanager
+    def network_access(self):
+        """Lend host DNS to downloads, then restore the image's file or symlink.
+
+        NetworkManager is not running inside the chroot to populate its DNS file.
+        Move the resolver aside first so an absolute symlink cannot redirect a
+        host-side copy outside the image. No host networking settings are changed.
+        """
+        resolver = os.path.join(self.mountPath, 'etc/resolv.conf')
+        backup = resolver + '.os-config-backup'
+        if os.path.lexists(backup):
+            raise RuntimeError(f'Image DNS backup already exists: {backup}. Restore it to {resolver} before retrying.')
+
+        def run_host(command: str) -> None:
+            result = self.run_local(command, sudo=True)
+            if result.returnCode != 0:
+                raise CommandExecutionError(command, True, result, 'Could not prepare or restore image DNS')
+
+        hadResolver = os.path.lexists(resolver)
+        if hadResolver:
+            run_host(f'mv -T {shlex.quote(resolver)} {shlex.quote(backup)}')
+        try:
+            run_host(f'cp -L /etc/resolv.conf {shlex.quote(resolver)}')
+            yield
+        finally:
+            if hadResolver:
+                run_host(f'mv -fT {shlex.quote(backup)} {shlex.quote(resolver)}')
+            else:
+                run_host(f'rm -f {shlex.quote(resolver)}')
 
     def put(self, localPath: str, remotePath: str, sudo: bool = False) -> None:
         self._put_local(localPath=localPath, remotePath=remotePath, sudo=sudo,

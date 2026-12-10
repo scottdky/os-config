@@ -1,5 +1,8 @@
 """Manager factory and interactive manager creation helpers."""
 
+import getpass
+import sys
+
 from .base import BaseManager, DEFAULT_MOUNT_PATH
 from .image import ImageFileManager, SDCardManager
 from .local import LocalManager
@@ -40,13 +43,15 @@ def interactive_create_manager() -> BaseManager | None:
 
         if selectedModeIdx == 1:
             print("\n--- SSH Configuration ---")
-            hostName = input("Hostname: ").strip()
+            hostName = input("Host address (name or IP): ").strip()
             while not hostName:
-                hostName = input("Hostname (required): ").strip()
+                hostName = input("Host address (name or IP, required): ").strip()
 
             userName = input("Username (optional): ").strip() or None
             keyFilename = input("Key Filename (optional): ").strip() or None
-            password = input("Password (optional): ").strip() or None
+            # Python 3.14 added masking characters; older versions hide input.
+            maskOptions = {'echo_char': '.'} if sys.version_info >= (3, 14) else {}
+            password = getpass.getpass("Password (optional): ", **maskOptions) or None
 
             return create_manager('ssh', hostName=hostName, userName=userName,
                                   keyFilename=keyFilename, password=password)

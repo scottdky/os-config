@@ -2,9 +2,8 @@
 """Setup Wayland Kiosk Mode.
 
 Configures Raspberry Pi OS to boot into a Wayland-based Kiosk mode using
-Cage and Chromium. It sets up the required packages, installs a transparent
-cursor theme to hide the mouse, and configures the startup systemd services
-for the kiosk and the corresponding local webserver.
+Cage and Chromium. It sets up the required packages and configures the kiosk
+startup service. The mouse cursor remains visible.
 """
 import sys
 from pathlib import Path
@@ -64,7 +63,7 @@ class KioskOperation(OperationBase):
         packages = [
             'cage',
             'chromium-browser',
-            'xcursor-transparent-theme',
+            # 'xcursor-transparent-theme',
             'git',
             'libavahi-compat-libdnssd1',
             'python3-pip',

@@ -110,10 +110,11 @@ class RtcOperation(OperationBase):
         print("Setting up RTC...")
 
         # Install required tools
-        pkgResult = mgr.run(
-            'DEBIAN_FRONTEND=noninteractive apt-get install -y i2c-tools chrony',
-            sudo=True
-        )
+        with mgr.network_access():
+            pkgResult = mgr.run(
+                'DEBIAN_FRONTEND=noninteractive apt-get install -y i2c-tools chrony',
+                sudo=True
+            )
         if pkgResult.returnCode != 0:
             errors.append(f"Failed to install i2c-tools/chrony: {pkgResult.stderr.strip()}")
 

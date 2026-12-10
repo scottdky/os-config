@@ -17,7 +17,7 @@ pytestmark = pytest.mark.mock
 
 def test_create_hold_preserves_existing_marker(mock_manager):
     assert create_deployment_hold(mock_manager) is True
-    assert 'finalize_image' in mock_manager.read_file(DEPLOYMENT_HOLD_PATH)
+    assert 'finalize_readonly' in mock_manager.read_file(DEPLOYMENT_HOLD_PATH)
 
     customText = 'Preparation still in progress; splash installation needs another boot.\n'
     mock_manager.write_file(DEPLOYMENT_HOLD_PATH, customText)
@@ -70,7 +70,9 @@ def test_prepare_stops_if_boot_argument_write_fails(mock_manager, monkeypatch):
     assert not mock_manager.exists(DEPLOYMENT_HOLD_PATH)
 
 
-def test_finalize_removes_marker_and_can_be_repeated(mock_manager, monkeypatch, capsys):
+@pytest.mark.parametrize('isImage', [True, False])
+def test_finalize_removes_marker_and_can_be_repeated(mock_manager, monkeypatch, capsys, isImage):
+    monkeypatch.setattr(mock_manager, 'is_os_image', lambda: isImage)
     mock_manager.write_file(DEPLOYMENT_HOLD_PATH, 'Preparation in progress.\n')
     markerPath = Path(mock_manager._resolve_path(DEPLOYMENT_HOLD_PATH))
     originalRun = mock_manager.run
@@ -83,6 +85,7 @@ def test_finalize_removes_marker_and_can_be_repeated(mock_manager, monkeypatch, 
 
     monkeypatch.setattr(mock_manager, 'run', remove_marker)
     operation = DeploymentFinalizeOperation()
+    assert operation.is_manager_compatible(mock_manager) == (True, '')
 
     result = operation.apply(mock_manager, {})
     assert result.changed is True

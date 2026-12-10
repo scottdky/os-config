@@ -43,6 +43,7 @@ class CustomFilesOperation(OperationBase):
 
         for cfg in files:
             target = cfg.get('target')
+            action = cfg.get('action', 'replace')
             content = cfg.get('content')
             local_source = cfg.get('local_source')
             executable = cfg.get('executable', False)
@@ -53,12 +54,28 @@ class CustomFilesOperation(OperationBase):
                 errors.append("Skipping file entry missing 'target' attribute.")
                 continue
 
+            if action not in ('replace', 'append'):
+                errors.append(f"Invalid action for '{target}': use 'replace' or 'append'.")
+                continue
+
             if mode is not None and (not isinstance(mode, str) or not re.fullmatch(r'[0-7]{3,4}', mode)):
                 errors.append(f"Invalid mode for '{target}': use a quoted octal string such as '0644'.")
                 continue
 
-            # Route 1: Put Local File
-            if hasattr(cfg, 'get') and local_source:
+            if action == 'append':
+                try:
+                    if local_source:
+                        content = Path(local_source).read_text()
+                    if not isinstance(content, str):
+                        raise ValueError("provide text in 'content' or a text file in 'local_source'")
+                    if mgr.append(target, content, sudo=True):
+                        changed = True
+                except Exception as e:
+                    errors.append(f"Could not append to '{target}': {e}")
+                    continue
+
+            # Replace with a local file.
+            elif local_source:
                 try:
                     # Check if contents match before put
                     needs_update = True

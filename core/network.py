@@ -256,7 +256,7 @@ class WiFiOperation(OperationBase):
 
         if 'wifi_ssid' in configsToPrompt:
             currSsid = WiFiOperation.get_current_wifi_ssid(mgr)
-            prompt = self.REQUIRED_CONFIGS['wifi_ssid']['prompt']
+            prompt = self.REQUIRED_CONFIGS['wifi_ssid']['prompt'] if currSsid else 'Enter Wi-Fi SSID'
             ans = self._prompt_text_value(prompt, currSsid)
             results['wifi_ssid'] = ans if ans else currSsid
 
@@ -328,10 +328,19 @@ class WiFiOperation(OperationBase):
 
     @staticmethod
     def get_current_wifi_ssid(mgr: BaseManager) -> str:
-        """Attempt to get current Wi-Fi SSID (best-effort)."""
-        # An offline image has no active wireless connection to query.
+        """Read the saved SSID on images, or the active SSID on a running target."""
         if mgr.is_os_image():
-            return ''
+            # The profile directory is root-only. An unprivileged host-side
+            # exists() check can report a saved profile as missing.
+            content = mgr.read_file(WiFiOperation.CONNECTION_PATH, sudo=True)
+            if not content:
+                return ''
+            profile = configparser.ConfigParser(interpolation=None)
+            profile.read_string(content)
+            ssid = profile.get('wifi', 'ssid', fallback='')
+            # NetworkManager keyfiles use GLib string escapes, including \s for spaces.
+            escapes = {'s': ' ', 'n': '\n', 't': '\t', 'r': '\r', '\\': '\\'}
+            return re.sub(r'\\([sntr\\])', lambda match: escapes[match.group(1)], ssid)
         res = mgr.run('iwgetid -r', sudo=False)
         if res.returnCode == 0:
             return res.stdout.strip()
@@ -339,7 +348,7 @@ class WiFiOperation(OperationBase):
 
     @staticmethod
     def _write_if_changed(mgr: BaseManager, path: str, content: str) -> bool:
-        if mgr.exists(path) and mgr.read_file(path, sudo=True) == content:
+        if mgr.read_file(path, sudo=True) == content:
             return False
         mgr.write_file(path, content, sudo=True)
         if mgr.read_file(path, sudo=True) != content:

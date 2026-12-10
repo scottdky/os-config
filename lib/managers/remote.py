@@ -1,6 +1,8 @@
 """Remote SSH manager implementation."""
 
 import os
+import shlex
+import socket
 
 import paramiko
 
@@ -28,16 +30,34 @@ class SSHManager(BaseManager):
         self.sftp = None
 
     def __enter__(self) -> "SSHManager":
-        self.client.connect(**self.connect_kwargs)
+        try:
+            self.client.connect(**self.connect_kwargs)
+        except socket.gaierror as exc:
+            self.client.close()
+            hostName = self.connect_kwargs['hostname']
+            raise ConnectionError(
+                f"Cannot resolve SSH hostname '{hostName}': {exc.strerror}. "
+                "Try the Pi's .local hostname or its IP address."
+            ) from exc
         self.sftp = self.client.open_sftp()
         return self
 
     def run(self, command: str, sudo: bool = False) -> CommandResult:
         """Execute a command on remote host"""
+        password = self.connect_kwargs.get('password') if sudo else None
         if sudo:
-            command = f'sudo -S {command}'
+            sudoOptions = "-S -p ''" if password is not None else '-n'
+            # Passwordless sudo may leave the supplied password unread. Keep it
+            # out of the command's stdin, and run the whole command as root.
+            script = 'exec </dev/null\n' + command
+            command = f'sudo {sudoOptions} -- /bin/bash -c {shlex.quote(script)}'
 
-        _, stdout, stderr = self.client.exec_command(command)
+        stdin, stdout, stderr = self.client.exec_command(command)
+        if password is not None:
+            stdin.write(password + '\n')
+        # Paramiko flushes pending input and sends EOF on close. A rejected
+        # password must fail instead of waiting for another password forever.
+        stdin.close()
         exit_status = stdout.channel.recv_exit_status()
 
         output = stdout.read().decode()

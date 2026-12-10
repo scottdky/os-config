@@ -1,6 +1,8 @@
 import pytest
 import os
 import stat
+import shlex
+import subprocess
 from lib.managers.image import ImageFileManager
 from lib.managers.base import CommandResult
 
@@ -21,6 +23,68 @@ def test_missing_package_probe_is_not_printed_as_an_error(mock_image_manager, mo
 
     assert not mock_image_manager.is_pkg_installed('missing-package')
     assert capsys.readouterr().out == ''
+
+
+@pytest.mark.parametrize('original', ['regular', 'absolute_link', 'relative_link', 'missing'])
+@pytest.mark.parametrize('failure', [None, 'download', 'dns_copy'])
+def test_package_install_borrows_host_dns_and_restores_image(mock_image_manager, monkeypatch, tmp_path,
+                                                          original, failure):
+    root = tmp_path / 'image with spaces'
+    (root / 'etc').mkdir(parents=True)
+    mock_image_manager.mountPath = str(root)
+    resolver = root / 'etc/resolv.conf'
+    originalDns = 'nameserver 192.0.2.1\n'
+    hostDns = tmp_path / 'host-resolv.conf'
+    hostDns.write_text('nameserver 127.0.0.53\n')
+    # Absolute symlinks must be moved aside, never followed by host-side copies.
+    link = str(hostDns) if original == 'absolute_link' else '../run/NetworkManager/resolv.conf'
+    if original == 'regular':
+        resolver.write_text(originalDns)
+    elif original != 'missing':
+        resolver.symlink_to(link)
+
+    def run_local(command, sudo=False):
+        assert sudo
+        args = shlex.split(command)
+        if args[:2] == ['cp', '-L']:
+            assert args[2] == '/etc/resolv.conf'
+            if failure == 'dns_copy':
+                return CommandResult('', 'Cannot read host DNS', 1)
+            args[2] = str(hostDns)
+        # All writes are confined to the test image, with no sudo or chroot.
+        assert args[0] in ['mv', 'cp', 'rm']
+        assert str(root) in args[-1]
+        result = subprocess.run(args, capture_output=True, text=True, check=False)
+        return CommandResult(result.stdout, result.stderr, result.returncode)
+
+    def run(command, sudo=False):
+        if command.startswith('dpkg-query '):
+            return CommandResult('', '', 1)
+        assert 'apt-get install' in command
+        assert not resolver.is_symlink()
+        assert resolver.read_text() == hostDns.read_text()
+        return CommandResult('', 'Download failed' if failure == 'download' else '',
+                             100 if failure == 'download' else 0)
+
+    monkeypatch.setattr(mock_image_manager, 'run_local', run_local)
+    monkeypatch.setattr(mock_image_manager, 'run', run)
+
+    if failure:
+        with pytest.raises(RuntimeError, match='Download failed|Cannot read host DNS'):
+            mock_image_manager.install_pkg('libavahi-compat-libdnssd1')
+    else:
+        assert mock_image_manager.install_pkg('libavahi-compat-libdnssd1')
+        assert mock_image_manager.install_pkg('libavahi-compat-libdnssd1')
+
+    if original == 'regular':
+        assert resolver.read_text() == originalDns
+    elif original == 'missing':
+        assert not os.path.lexists(resolver)
+    else:
+        assert resolver.is_symlink()
+        assert os.readlink(resolver) == link
+    assert hostDns.read_text() == 'nameserver 127.0.0.53\n'
+    assert not os.path.lexists(str(resolver) + '.os-config-backup')
 
 
 # --- Preflight Mountability Tests ---

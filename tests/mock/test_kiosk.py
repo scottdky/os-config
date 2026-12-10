@@ -19,6 +19,8 @@ def test_kiosk_operation(mock_manager):
     # Ensure pkg installs pretend to succeed
     original_run = mock_manager.run
     def mock_run(command, sudo=False):
+        if command == 'DEBIAN_FRONTEND=noninteractive apt-get install -y xcursor-transparent-theme':
+            return CommandResult('', 'E: Unable to locate package xcursor-transparent-theme', 100)
         if command.startswith("dpkg-query -W -f='${Status}'"):
             # pkg not installed initially
             return CommandResult("", "", 0)
@@ -29,7 +31,9 @@ def test_kiosk_operation(mock_manager):
     record = op.apply(mock_manager, {})
 
     assert record.changed is True
+    assert not record.errors
     assert mock_manager.read_file("/etc/systemd/system/kiosk.service") == kiosk_service_data
+    assert 'XCURSOR_THEME' not in kiosk_service_data
     assert mock_manager.read_file("/home/pi/bin/scripts/loading.html") == loading_spinner_data
     assert mock_manager.read_file("/home/pi/bin/scripts/startkiosk.sh") == startkiosk_data
 

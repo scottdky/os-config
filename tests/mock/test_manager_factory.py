@@ -52,17 +52,30 @@ def test_interactive_create_manager_local(monkeypatch):
     mgr = interactive_create_manager()
     assert isinstance(mgr, LocalManager)
 
-def test_interactive_create_manager_ssh(monkeypatch):
+@pytest.mark.parametrize('password', ['', 'example-password', ' spaces are part of the password '])
+@pytest.mark.parametrize('python_version', [(3, 13), (3, 14)])
+def test_interactive_create_manager_ssh(monkeypatch, password, python_version, capsys):
+    monkeypatch.setattr('lib.managers.factory.sys.version_info', python_version)
     selections = iter([1])
     monkeypatch.setattr('lib.managers.factory.get_single_selection', lambda *a, **kw: next(selections))
     
-    inputs = iter(['myhost', 'myuser', '', ''])
-    monkeypatch.setattr('builtins.input', lambda _: next(inputs))
+    inputs = iter(['myhost', 'myuser', ''])
+    text_prompts = []
+    monkeypatch.setattr('builtins.input', lambda prompt: text_prompts.append(prompt) or next(inputs))
+    secure_prompts = []
+    monkeypatch.setattr('lib.managers.factory.getpass.getpass',
+                        lambda prompt, **kwargs: secure_prompts.append((prompt, kwargs)) or password)
 
     mgr = interactive_create_manager()
     assert isinstance(mgr, SSHManager)
     assert mgr.connect_kwargs['hostname'] == 'myhost'
     assert mgr.connect_kwargs['username'] == 'myuser'
+    assert text_prompts[0] == 'Host address (name or IP): '
+    expected_mask = {'echo_char': '.'} if python_version >= (3, 14) else {}
+    assert secure_prompts == [('Password (optional): ', expected_mask)]
+    assert mgr.connect_kwargs.get('password') == (password or None)
+    if password:
+        assert password not in capsys.readouterr().out
 
 def test_interactive_create_manager_image(monkeypatch):
     selections = iter([2])

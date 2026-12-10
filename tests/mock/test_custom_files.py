@@ -45,6 +45,112 @@ def test_custom_files_create_new(mock_manager, tmp_path):
     record2 = op.apply(mock_manager, configs)
     assert record2.changed is False
 
+
+@pytest.mark.parametrize("useSource", [False, True])
+@pytest.mark.parametrize("trailingNewline", [False, True])
+def test_custom_files_append_preserves_shell_block(mock_manager, tmp_path, useSource, trailingNewline):
+    target = "/home/pi/.bashrc"
+    original = "if true; then\n  echo existing\nfi" + ("\n" if trailingNewline else "")
+    block = (
+        "alias ll='ls -alF'\n\n"
+        "if [ -r /usr/share/doc/cdargs/examples/cdargs-bash.sh ]; then\n"
+        "  . /usr/share/doc/cdargs/examples/cdargs-bash.sh\n"
+        "fi\n"
+    )
+    mock_manager.write_file(target, original)
+    entry = {"target": target, "action": "append"}
+    if useSource:
+        source = tmp_path / "bash_additions.sh"
+        source.write_text(block)
+        entry["local_source"] = str(source)
+    else:
+        entry["content"] = block
+    configs = {"files": [entry]}
+    op = CustomFilesOperation()
+
+    record = op.apply(mock_manager, configs)
+    assert record.changed and not record.errors
+    expected = original.rstrip("\n") + "\n" + block
+    assert mock_manager.read_file(target) == expected
+    # Check shell syntax on stdin without executing any of the configuration.
+    checked = subprocess.run(["bash", "-n"], input=expected, text=True, capture_output=True)
+    assert checked.returncode == 0, checked.stderr
+
+    record = op.apply(mock_manager, configs)
+    assert not record.changed and not record.errors
+    assert mock_manager.read_file(target) == expected
+
+
+@pytest.mark.parametrize("original", [None, "", "foobar\n"])
+def test_custom_files_append_new_lines(mock_manager, original):
+    target = "/etc/custom.conf"
+    if original is not None:
+        mock_manager.write_file(target, original)
+    record = CustomFilesOperation().apply(mock_manager, {
+        "files": [{"target": target, "action": "append", "content": "bar"}]
+    })
+    assert record.changed and not record.errors
+    assert mock_manager.read_file(target) == (original or "") + "bar\n"
+
+
+def test_custom_files_append_uses_shared_single_line_uncomment(mock_manager):
+    target = "/etc/custom.conf"
+    mock_manager.write_file(target, "# bar\n")
+    configs = {"files": [{"target": target, "action": "append", "content": "bar\n"}]}
+    op = CustomFilesOperation()
+    record = op.apply(mock_manager, configs)
+    assert record.changed and not record.errors
+    assert mock_manager.read_file(target) == "bar\n"
+    record = op.apply(mock_manager, configs)
+    assert not record.changed and not record.errors
+
+
+@pytest.mark.parametrize("original", ["before\nblock", "before\nblock\nafter\n"])
+def test_custom_files_append_skips_existing_block(mock_manager, original):
+    target = "/etc/custom.conf"
+    mock_manager.write_file(target, original)
+    record = CustomFilesOperation().apply(mock_manager, {
+        "files": [{"target": target, "action": "append", "content": "block\n"}]
+    })
+    assert not record.changed and not record.errors
+    assert mock_manager.read_file(target) == original
+
+
+@pytest.mark.parametrize("action", [None, "replace"])
+def test_custom_files_replace_existing_file(mock_manager, action):
+    target = "/etc/custom.conf"
+    mock_manager.write_file(target, "original\n")
+    entry = {"target": target, "content": "replacement\n"}
+    if action is not None:
+        entry["action"] = action
+    record = CustomFilesOperation().apply(mock_manager, {"files": [entry]})
+    assert record.changed and not record.errors
+    assert mock_manager.read_file(target) == "replacement\n"
+
+
+def test_custom_files_invalid_action_preserves_existing_file(mock_manager):
+    target = "/etc/custom.conf"
+    mock_manager.write_file(target, "original\n")
+    record = CustomFilesOperation().apply(mock_manager, {
+        "files": [{"target": target, "action": "apend", "content": "replacement"}]
+    })
+    assert not record.changed
+    assert "Invalid action" in record.errors[0]
+    assert mock_manager.read_file(target) == "original\n"
+
+
+def test_custom_files_append_missing_source_reports_error(mock_manager, tmp_path):
+    target = "/etc/custom.conf"
+    mock_manager.write_file(target, "original\n")
+    record = CustomFilesOperation().apply(mock_manager, {
+        "files": [{"target": target, "action": "append", "local_source": str(tmp_path / "missing.txt")}]
+    })
+    assert not record.changed
+    assert "Could not append to '/etc/custom.conf'" in record.errors[0]
+    assert "missing.txt" in record.errors[0]
+    assert mock_manager.read_file(target) == "original\n"
+
+
 def test_custom_files_executable_and_service(mock_manager):
     op = CustomFilesOperation()
     configs = {
@@ -74,7 +180,8 @@ def test_custom_files_executable_and_service(mock_manager):
 
 @pytest.mark.parametrize("useSource", [False, True])
 @pytest.mark.parametrize("executable, expectedMode", [(False, 0o644), (True, 0o755)])
-def test_custom_files_mode_repairs_permissions(mock_manager, monkeypatch, tmp_path, useSource, executable, expectedMode):
+@pytest.mark.parametrize("action", ["replace", "append"])
+def test_custom_files_mode_repairs_permissions(mock_manager, monkeypatch, tmp_path, useSource, executable, expectedMode, action):
     originalRun = mock_manager.run
 
     def run_with_local_permissions(command, sudo=False):
@@ -90,7 +197,7 @@ def test_custom_files_mode_repairs_permissions(mock_manager, monkeypatch, tmp_pa
     monkeypatch.setattr(mock_manager, "run", run_with_local_permissions)
     target = "/home/pi/custom aliases"
     content = "alias ll='ls -alF'\n"
-    entry = {"target": target, "mode": "0644", "executable": executable}
+    entry = {"target": target, "action": action, "mode": "0644", "executable": executable}
     if useSource:
         sourcePath = tmp_path / "source.txt"
         sourcePath.write_text(content)

@@ -85,7 +85,7 @@ def main():
     #pr += '\w'  # cwd path
     pr += path[:5]+'.../'+'/'.join(path.split('/')[-2:]) if len(path.split('/')) > 3 else path # last 2 dirs
     pr += makeColor('00')
-    pr += '\$ '
+    pr += r'\$ '
 
     return pr
 

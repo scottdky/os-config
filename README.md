@@ -73,6 +73,8 @@ python -m pip install -r requirements.txt
 
 Run the installer from this environment as your normal user with sudo privileges;
 it requests sudo authentication when needed.
+For SSH targets, the password entered when connecting is also used for remote
+sudo. Enter the account password even when using an SSH key if sudo requires it.
 
 ## Operations
 
@@ -97,7 +99,7 @@ More operations can be added via plugins.
 | `readonly` | `readonly` | Read-only filesystem setup |
 | `mount_usb` | `Mount USB Service` | Automatic USB-drive mounting |
 | `core` | `partition` | Image expansion and partition layout |
-| `deployment` | `finalize` | Remove the deployment hold marker from a prepared image |
+| `deployment` | `finalize` | Remove the deployment hold marker from an image, SD card, or running Pi |
 
 Most modules use a settings section with the same name. The partition operation
 is an exception: use `core: [partition]` in a recipe, but `partition:` for settings.
@@ -128,6 +130,10 @@ directory depth, not a separate core-versus-plugin priority rule.
 
 The example describes the current interfaces. Partitioning is optional and is not in `basic_pi`.
 
+The account password prompt accepts Enter to keep the existing password. New
+passwords require confirmation. PiOS accounts still awaiting initial user setup
+require a new password before login is enabled.
+
 Select the `wifi` orchestration to configure wireless networking. For PiOS Trixie
 images and SD cards, it saves a NetworkManager connection, sets the Wi-Fi country,
 and enables the saved radio state. The Pi connects automatically when it boots;
@@ -136,7 +142,8 @@ This uses the target OS's `nmcli --offline`, which does not contact a running
 NetworkManager service. See the [NetworkManager offline command documentation](https://networkmanager.dev/docs/api/latest/nmcli.html).
 
 Set `network.wifi_country` and `network.wifi_ssid` in YAML, or enter the SSID when
-prompted. An omitted or empty `wifi_password` prompts securely; use `null` for an
+prompted. On images, the saved os-config Wi-Fi profile supplies the SSID default.
+An omitted or empty `wifi_password` prompts securely; use `null` for an
 open network, or leave the password prompt empty. Password-protected connections
 use WPA Personal. The saved credentials are in
 `/etc/NetworkManager/system-connections/os-config-wifi.nmconnection`, readable only
@@ -145,8 +152,9 @@ the connection immediately through `raspi-config`.
 
 ### Finalizing a Prepared Image
 
-The built-in `finalize_image` recipe runs only `deployment.finalize`. Select it
+The built-in `finalize_readonly` recipe runs only `deployment.finalize`. Select it
 in `install.py` against the captured image after the preparation boots finish.
+It also works on a mounted SD card or a running Pi, locally or over SSH.
 It removes `/etc/os-config/hold-deployment` from the target. If the marker is
 absent, it prints that fact and makes no change. Removing the marker does not
 execute any startup scripts immediately.
@@ -161,7 +169,7 @@ and read-only activation. Other preparation scripts may run.
 
 After preparation, shut down the Pi and capture the image.
 Run install.py against the captured image and select
-finalize_image to remove this file.
+finalize_readonly to remove this file.
 
 Only this file's presence matters; its contents are explanatory.
 ```
@@ -224,9 +232,33 @@ services honor the hold marker. Splash installation remains available during
 preparation. These services are enabled under `multi-user.target`, so their
 normal boot dependencies do not conflict with an earlier startup target.
 
+After finalization, the deployment boot finishes expansion and splash setup,
+saves the read-only settings for `/` and `/boot/firmware`, and automatically
+reboots once. That restart mounts both filesystems read-only from startup;
+`/home` and `/data` remain writable. The read-only service disables itself
+before requesting the restart, so subsequent boots do not repeat it.
+
+The `sudo rw` and `sudo ro` commands change root and the mounted boot partition
+for the current session. They report mount failures and stop on an error. A
+running process with a file open for writing on root can prevent `sudo ro`
+from switching root back to read-only.
+
+Read-only preparation disables Trixie's `rpi-swap` by writing
+`/etc/rpi/swap.conf.d/99-os-config-readonly.conf` with `[Main]` and
+`Mechanism=none`. This disables both zram swap and its `/var/swap` disk backing
+file on the next boot. An active backing file can keep root busy even when
+`lsof` shows no process writing to it. The operation also retains removal of
+the older `dphys-swapfile` package. No additional YAML setting is needed.
+See the [rpi-swap configuration documentation](https://github.com/raspberrypi/rpi-swap/blob/main/man/man5/swap.conf.5).
+
 Preparation installs `cloud-guest-utils` and `e2fsprogs` using the existing
 package manager and minimal chroot profile. Package installation needs working
-QEMU/network access, but expansion itself executes only on the Pi. No additional
+QEMU/network access, but expansion itself executes only on the Pi. During package
+downloads, the image manager temporarily copies the host's DNS settings into the
+image and restores its original resolver file or symlink afterward. Read-only
+setup on Trixie links `/etc/resolv.conf` to `/run/NetworkManager/resolv.conf`, which
+NetworkManager supplies at boot (see its
+[DNS configuration documentation](https://www.networkmanager.dev/docs/api/latest/NetworkManager.conf.html)). No additional
 runtime mounts are introduced. Mock tests cover target selection, command
 ordering, and failures. An optional integration test uses `systemd-analyze` to
 check the service dependency graph; that check has not yet run successfully in
@@ -301,15 +333,21 @@ Use `custom_files.files` to copy your own individual text files from the install
 computer or write inline YAML content to target files. Sources may be inside this
 repository or anywhere else on that computer; see [custom files](core/custom_files.md).
 
-For example, install `cdargs` through apt, then configure its Bash integration and
-your aliases through `/home/pi/.bash_aliases`. The complete example demonstrates
-this and Screen configuration without changing `.bashrc`. Custom files replace
-whole files; they do not append to or merge existing shell configuration.
+For example, install `cdargs` through apt, then append its Bash integration and
+your aliases to `/home/pi/.bashrc` using `action: append`. The complete example
+demonstrates this and Screen configuration while preserving existing content.
+Append skips a complete text block that is already present. Without an `action`,
+custom files replace whole files, as does explicit `action: replace`.
 
-`core/bash_util/bash_util.py` is legacy migration code adapted to the manager API,
-but it is not registered as an operation and does not read the old `bash_util`
-settings. The old `install` and `bash_util` YAML sections have been replaced in
-the examples by `packages`, `custom_files`, and explicit recipe entries.
+`plugins/bash_util/bash_util.py` holds the legacy Bash helpers for later plugin
+migration. They use the manager API, but still need registered operations, YAML
+settings, target home paths, and the missing alias/bookmark source files. The
+current examples use `packages` and `custom_files` for Bash customization.
+
+`plugins/scale/scale.py` holds the original Fabric script for later migration.
+It still depends on Fabric and the obsolete `lib.fsutils` helper. Neither legacy
+script is registered or imported by operation discovery; moving them does not
+add operations to the installer menu.
 
 ## Cross-Module Orchestration CLI
 

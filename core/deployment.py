@@ -18,7 +18,7 @@ and read-only activation. Other preparation scripts may run.
 
 After preparation, shut down the Pi and capture the image.
 Run install.py against the captured image and select
-finalize_image to remove this file.
+finalize_readonly to remove this file.
 
 Only the file's presence matters; its contents are explanatory.
 """
@@ -99,12 +99,6 @@ class DeploymentFinalizeOperation(OperationBase):
     def __init__(self) -> None:
         super().__init__(moduleName='deployment', name='finalize', requiredConfigs={})
 
-    def is_manager_compatible(self, mgr: BaseManager) -> tuple[bool, str]:
-        """Finalize an offline image or SD card."""
-        if not mgr.is_os_image():
-            return False, 'Finalization requires an offline OS image or SD card.'
-        return True, ''
-
     def prompt_missing_values(self, mgr: BaseManager, configsToPrompt: dict[str, Any],
                               allConfigs: dict[str, Any]) -> dict[str, Any]:
         """No settings are needed to remove the marker."""
@@ -113,8 +107,8 @@ class DeploymentFinalizeOperation(OperationBase):
     def apply(self, mgr: BaseManager, configs: dict[str, Any]) -> OperationLogRecord:
         """Remove the marker, or report its absence without treating it as an error.
 
-        Uses the manager's existing minimal chroot profile: removing a file
-        needs no service, network, or additional runtime mounts.
+        Works through any manager, including local and SSH connections to a
+        running Pi. Installed deployment scripts run on the next boot.
         """
         markerPresent = mgr.exists(DEPLOYMENT_HOLD_PATH)
         if markerPresent:

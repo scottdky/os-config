@@ -72,5 +72,14 @@ def run_install_cli() -> None:
                 return
 
 
+def main() -> None:
+    """Report connection failures without a traceback at the command-line entry point."""
+    try:
+        run_install_cli()
+    except ConnectionError as exc:
+        print(f'Error: {exc}')
+        raise SystemExit(1) from None
+
+
 if __name__ == '__main__':
-    run_install_cli()
+    main()

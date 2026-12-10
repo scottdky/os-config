@@ -7,7 +7,7 @@
 hostname:
   hostname: ""  # Prompt; Enter keeps the current hostname. Example: "workshop-pi".
   username: "pi"  # Used only by hostname.username; renames an existing account.
-  password: ""  # Prompt securely, with confirmation; no password stored here.
+  password: ""  # Prompt securely; Enter keeps an existing password after initial user setup.
   # Keep pi when using the current kiosk/serial/read-only operations, which use it.
 
 region:
@@ -49,38 +49,38 @@ packages:
   pip: []
 
 custom_files:
-  # Each entry replaces a whole text file on the Pi.
+  # action: replace (default) overwrites a file; append adds a text block once.
   # Use content for inline text or local_source for a file on this computer.
   # Relative source paths start at the installer's working directory.
   # mode: "0644" for readable files, "0755" for executable scripts.
   # Directory copying and file ownership settings are not supported.
   files:
-    # PiOS loads these aliases from pi's .bashrc. Include any aliases to retain.
-    - target: /home/pi/.bash_aliases
-      content: |
-        alias ll='ls -alF'
-        alias la='ls -A'
-        if [ -r /usr/share/doc/cdargs/examples/cdargs-bash.sh ]; then
-          . /usr/share/doc/cdargs/examples/cdargs-bash.sh
-        fi
-      executable: false  # A sourced Bash file does not need execute permission.
+    # Add alias - this one will uncomment the existing one that is.
+    - target: /home/pi/.bashrc
+      action: append
+      content: alias ll='ls -alF'
       mode: "0644"  # Allow pi to read this file when it is created by root.
 
-    - target: /home/pi/.screenrc
-      content: |
-        termcapinfo xterm* ti@:te@
-        scrollback 10000
-      mode: "0644"
-
-    # Uncomment after supplying the absolute path to your cdargs bookmark file.
-    # - target: /home/pi/.cdargs
-    #   local_source: /absolute/path/to/cdarg_list.txt
+    # Add screen configuration without replacing pi's existing .screenrc. Will create it if it does not exist.
+    # - target: /home/pi/.screenrc
+    #   action: append
+    #   content: |
+    #     termcapinfo xterm* ti@:te@
+    #     scrollback 10000
     #   mode: "0644"
 
-    # To supply your own aliases file, replace the .bash_aliases entry above:
-    # - target: /home/pi/.bash_aliases
+    # Add aliases without replacing pi's existing .bashrc.
+    # - target: /home/pi/.bash_aliascore
+    #   action: append
     #   local_source: /absolute/path/to/bash_aliases.txt
     #   mode: "0644"
+    # - target: /home/pi/.bashrc
+    #   action: append
+    #   content: |
+    #     if [ -f ~/.bash_aliascore ]; then
+    #         . ~/.bash_aliascore
+    #     fi # endif .bash_aliascore
+    #   mode: "0644"  # Allow pi to read this file when it is created by root.
 
     # Example script and service. Uncomment both after supplying the source file.
     # The destination parent directory must exist on local/SSH targets.
@@ -148,7 +148,7 @@ mount_usb: {}  # No settings; select the exact operation name "Mount USB Service
 readonly: {}   # No settings; offline only. Apply after all other customization.
 
 partition:
-  # Offline images/cards only. Holds automatic expansion until finalize_image
+  # Offline images/cards only. Holds automatic expansion until finalize_readonly
   # removes /etc/os-config/hold-deployment. The next boot expands the final
   # partition to fill the card; that partition must use ext4.
   # Images grow automatically to fit the layout; cards must have enough capacity.
@@ -176,7 +176,7 @@ partition:
 orchestrations:
   # Select one recipe in install.py. Entries run in the order listed.
   # In a combined recipe, put partition work first and read-only setup last.
-  # The built-in finalize_image recipe removes the deployment hold marker.
+  # The built-in finalize_readonly recipe removes the deployment hold marker.
 
   # Overrides the built-in recipe; keeps the existing pi account name.
   basic_pi:

@@ -5,7 +5,7 @@
 
 hostname:
   hostname: ""  # Prompt for a hostname; Enter keeps the target's current name.
-  password: ""  # Prompt securely for a new password for the existing user (pi).
+  password: ""  # Prompt securely; Enter keeps an existing password after initial user setup.
   # The basic_pi recipe keeps the existing username and home directory.
 
 region:
@@ -76,7 +76,7 @@ orchestrations:
     # Stage read-only setup after other customization.
     readonly: [readonly]
 
-  # Run separately on the captured image after preparation boots are finished.
+  # Run after preparation, on an image/card or a running Pi (local or SSH).
   # Removes /etc/os-config/hold-deployment, allowing expansion and read-only
   # activation on the next boot. Reports if the marker is already absent.
   finalize_readonly:

@@ -58,7 +58,7 @@ class _FakeOperationManager(BaseManager):
                 return CommandResult('', '', 0)
             return CommandResult('', 'user not found', 1)
 
-        if command.startswith("echo '") and command.endswith("' | chpasswd"):
+        if command.startswith("printf '%s\\n' ") and command.endswith(' | chpasswd'):
             if self.failChpasswd:
                 return CommandResult('', 'chpasswd failed', 1)
             return CommandResult('', '', 0)
