@@ -4,6 +4,7 @@ import shlex
 import pytest
 from core.hostname import HostnameOperation, UsernameOperation, PasswordOperation
 from lib.managers.base import CommandResult
+from lib.config import ConfigSnapshot, ConfigSource
 from lib.orchestration import run_operations_with_manager
 
 def test_hostname_operation_offline_image(mock_manager):
@@ -102,11 +103,11 @@ def test_password_prompt_names_current_user(mock_manager, monkeypatch, userName)
 
 def test_password_enter_keeps_existing_password(mock_manager, monkeypatch):
     monkeypatch.setattr(UsernameOperation, 'get_current_user', lambda mgr: 'pi')
-    monkeypatch.setattr('lib.config.load_config', lambda module: {'password': ''})
+    snapshot = ConfigSnapshot([ConfigSource('<test>', 'root', {'hostname': {'password': ''}})])
     prompts = []
     monkeypatch.setattr('getpass.getpass', lambda prompt: prompts.append(prompt) or '')
 
-    report = run_operations_with_manager(mock_manager, [PasswordOperation()], 'password')
+    report = run_operations_with_manager(mock_manager, [PasswordOperation()], 'password', configSnapshot=snapshot)
 
     assert len(prompts) == 1
     assert len(report.records) == 1

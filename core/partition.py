@@ -14,7 +14,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1])) # PROJECT_ROOT
 
 from lib.operations import OperationBase, OperationLogRecord
 from lib.managers.base import BaseManager
-from lib.config import load_config
+from lib.config import ConfigSnapshot, load_config
 from lib.fstab import Fstab, FstabLine
 from core.deployment import prepare_deployment, install_expansion_service
 from lib.partition_utils import (
@@ -41,9 +41,9 @@ class PartitionOperation(OperationBase):
             requiredConfigs={}
         )
 
-    def gather_config(self, mgr: BaseManager) -> dict[str, Any]:
+    def gather_config(self, mgr: BaseManager, *, configSnapshot: ConfigSnapshot | None = None) -> dict[str, Any]:
         """Load partition settings from the merged YAML configuration."""
-        return load_config('partition')
+        return load_config('partition', configSnapshot=configSnapshot)
 
     def prompt_missing_values(self, mgr: BaseManager, configsToPrompt: dict[str, Any], allConfigs: dict[str, Any]) -> dict[str, Any]:
         """Prompt for any missing config values."""

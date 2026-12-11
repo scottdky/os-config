@@ -1,4 +1,6 @@
 import pytest
+import shlex
+from contextlib import contextmanager
 from core.packages import AptPackagesOperation, PipPackagesOperation
 from lib.managers.base import CommandResult
 
@@ -38,10 +40,43 @@ def test_pip_packages_operation(mock_manager):
 
     # No true idempotency in current code if the pip command runs every time
     # Check that the PIP commands ran
-    run_pytest = any(cmd for cmd, _ in mock_manager.run_history if 'pip3 install pytest' in cmd)
-    run_requests = any(cmd for cmd, _ in mock_manager.run_history if 'pip3 install requests' in cmd)
-    assert run_pytest
-    assert run_requests
+    commands = [(shlex.split(cmd), sudo) for cmd, sudo in mock_manager.run_history if cmd.startswith('pip3 install')]
+    assert commands == [(['pip3', 'install', '--break-system-packages', '--', 'pytest', 'requests'], True)]
+
+
+def test_pip_quotes_requirements_and_uses_one_network_context(mock_manager, monkeypatch):
+    events = []
+
+    @contextmanager
+    def network_access():
+        events.append('enter')
+        yield
+        events.append('exit')
+
+    monkeypatch.setattr(mock_manager, 'network_access', network_access)
+    requirements = ['requests[security]>=2,<3; python_version < "3.12"',
+                    'example @ https://example.org/a.whl?one=1&two=2']
+    record = PipPackagesOperation().apply(mock_manager, {'pip': requirements})
+    assert not record.errors
+    assert events == ['enter', 'exit']
+    command, sudo = mock_manager.run_history[0]
+    assert shlex.split(command)[4:] == [
+        'requests[security]<3,>=2; python_version < "3.12"', requirements[1],
+    ]
+    assert sudo
+
+
+@pytest.mark.parametrize('operation, config', [
+    (AptPackagesOperation, {'apt': [None]}),
+    (AptPackagesOperation, {'apt': ['--allow-unauthenticated']}),
+    (PipPackagesOperation, {'pip': ['--upgrade']}),
+    (PipPackagesOperation, {'pip': None}),
+])
+def test_invalid_explicit_package_settings_never_run_commands(mock_manager, operation, config):
+    record = operation().apply(mock_manager, config)
+    assert record.errors
+    assert not record.changed
+    assert mock_manager.run_history == []
 
 
 @pytest.mark.parametrize('operation, config, commandStart', [

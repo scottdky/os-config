@@ -123,10 +123,32 @@ settings, with optional recipes for hardware, display, and other features. Copy
 it to root `config.yaml` and edit it for your Pi. The example itself is not loaded
 automatically. Lines starting with `#` are YAML comments.
 
-The loader reads root `config.yaml` and files named `config.yaml` beneath `core/`
-and `plugins/`. Deeper files load first, then shallower files override matching
-settings; root `config.yaml` has highest priority. This is currently based on
-directory depth, not a separate core-versus-plugin priority rule.
+The loader reads files named `config.yaml` beneath `core/` first, then beneath
+`plugins/`, and finally root `config.yaml`. Within core and plugins, relative
+file paths are sorted alphabetically, so plugin directories load in alphabetical
+order. Later files override earlier values; root `config.yaml` has highest
+priority, regardless of directory depth.
+
+Mappings merge recursively. Scalars and ordinary lists replace earlier values,
+including the entire `custom_files.files` list. Omitted keys retain inherited
+values; `[]` clears an ordinary inherited list and `null` replaces an inherited
+value with an explicit null. Operations may reject null when a value is required.
+Package lists are the exception: core and selected plugins contribute packages,
+and root can add, remove, or replace them. See [package rules](core/packages.md).
+
+The installer reads and merges YAML once at startup. The recipe menu and every
+recipe run in that session use the same configuration snapshot. Restart the
+installer to pick up edited YAML files. Standalone module CLIs load one snapshot
+for their selected operation or `all` run.
+
+Both CLI paths use the same runner: gather and validate selected operations'
+settings, resolve any selected package operations, then execute in recipe order.
+Only plugins with an operation remaining in the run contribute packages;
+cancelled plugin operations do not contribute. Each operation gets an independent
+copy of its settings, so prompts or changes to nested lists cannot affect the
+snapshot or another operation. Cancelling an individual operation skips that
+operation; other preparation errors prevent the entire selected run from
+executing.
 
 The example describes the current interfaces. Partitioning is optional and is not in `basic_pi`.
 
@@ -289,19 +311,17 @@ network:
 
 ### Advanced Configuration
 
-*   **Overriding a List:** Lists are replaced, not merged. Redefining a list in a higher-priority file will completely overwrite the deeper one.
+*   **Overriding an Ordinary List:** Redefining a list in a higher-priority file replaces the inherited list. Package lists have separate rules below.
     ```yaml
-    # If core/config.yaml has packages.apt: [vim, git]:
+    # If a lower-priority config defines custom files:
 
     # Root config.yaml:
-    packages:
-      apt:
-        - nano
-        - curl
-    # Result: packages.apt = [nano, curl]
+    custom_files:
+      files: []
+    # Result: no custom files are requested.
     ```
 
-*   **Empty Lists and Mappings:** `[]` replaces an inherited list with an empty
+*   **Empty Lists and Mappings:** `[]` replaces an ordinary inherited list with an empty
     list. `{}` merges into an inherited mapping, so it does not clear that mapping.
 *   **Null Values:** `null` loads as Python `None`. It does not request a prompt
     and may be rejected for required settings. Omit a required key or use `""`
@@ -329,25 +349,49 @@ Result: the SSID is "MyHomeNetwork", and the Wi-Fi operation prompts for a passw
 ### Packages and Custom Files
 
 Use `packages.apt` for OS programs and `packages.pip` for global Python packages.
+Whenever the corresponding package operation runs, its requests combine the
+core defaults, the plugins selected in that run, and the root configuration.
+Simply placing a plugin on disk or mentioning it in an unselected recipe does
+not activate its packages. Include `packages: [apt, pip]` in an installation
+recipe, before the plugin operations that need those packages. An update-only
+recipe can omit both package operations.
+
+A root list **adds** to inherited packages. To remove requests or replace the
+whole set, use explicit actions:
+
+```yaml
+# Root config.yaml
+packages:
+  apt:
+    add: [jq, unzip]
+    remove: [wget]
+  pip:
+    remove: [requests]
+    add: ["requests>=2.32,<3"]
+```
+
+Removal runs before addition and only removes direct installation requests; it
+does not uninstall anything or prohibit dependencies. For a complete replacement,
+use `apt: {replace: [curl]}`; use `replace: []` to request none. `replace` cannot
+be combined with `add` or `remove`. Plain `[]` adds nothing and retains inherited
+requests. **Existing root package lists now add rather than replace**; wrap an
+old list in `replace:` to preserve its previous behavior.
+
+Pip removals match project names regardless of case, hyphens, underscores, or
+dots. Distinct version requirements are passed together in one pip invocation;
+pip resolves them on the target and reports incompatible requirements. Package
+failures include their configuration sources and stop later recipe operations.
+Virtual environments remain the responsibility of dedicated application
+installation operations. See [packages](core/packages.md) for worked examples
+using a defined fictional plugin and for the supported requirement syntax.
+
 Use `custom_files.files` to copy your own individual text files from the installer
 computer or write inline YAML content to target files. Sources may be inside this
 repository or anywhere else on that computer; see [custom files](core/custom_files.md).
 
-For example, install `cdargs` through apt, then append its Bash integration and
-your aliases to `/home/pi/.bashrc` using `action: append`. The complete example
-demonstrates this and Screen configuration while preserving existing content.
-Append skips a complete text block that is already present. Without an `action`,
-custom files replace whole files, as does explicit `action: replace`.
-
-`plugins/bash_util/bash_util.py` holds the legacy Bash helpers for later plugin
-migration. They use the manager API, but still need registered operations, YAML
-settings, target home paths, and the missing alias/bookmark source files. The
-current examples use `packages` and `custom_files` for Bash customization.
-
-`plugins/scale/scale.py` holds the original Fabric script for later migration.
-It still depends on Fabric and the obsolete `lib.fsutils` helper. Neither legacy
-script is registered or imported by operation discovery; moving them does not
-add operations to the installer menu.
+For example, use `action: append` to add a configuration block to an existing
+text file. Append skips a complete text block that is already present. Without
+an `action`, custom files replace whole files, as does explicit `action: replace`.
 
 ## Cross-Module Orchestration CLI
 
@@ -382,6 +426,63 @@ Custom selection behavior:
 Discovery notes:
 - New operation classes are discovered automatically if they subclass `OperationBase` and support no-arg construction.
 - Duplicate operation keys (`moduleName.name`) are rejected at startup with a clear error.
+
+### Sharing Configuration in Python
+
+`run_operations_with_manager()` is the shared runner for the installer and
+standalone CLIs. Without a snapshot argument it loads configuration once for
+that run. You can also load a snapshot explicitly and pass it to each run:
+
+```python
+from core.hostname import HostnameOperation
+from core.region import TimezoneOperation
+from lib.config import load_config_snapshot
+from lib.operations import run_operations_with_manager
+
+def configure_target(mgr):  # mgr is an already-open target manager.
+    snapshot = load_config_snapshot()
+    return run_operations_with_manager(
+        mgr,
+        [HostnameOperation(), TimezoneOperation()],
+        "basic_setup",
+        configSnapshot=snapshot,
+    )
+```
+
+The runner remains importable from `lib.orchestration` as well.
+`snapshot.sources` retains each YAML document's original values, discovery path,
+layer (`core`, `plugin`, or `root`), and plugin directory name when applicable.
+`snapshot.as_dict()` returns the merged tree, and `snapshot.get_section(name)`
+returns one section. All three return independent copies.
+
+Direct `operation.execute(mgr)` and `operation.gather_config(mgr)` calls still
+work and load fresh YAML. Both accept `configSnapshot=snapshot` to reuse a load.
+`execute_with_config(mgr, values)` continues to execute explicitly supplied
+settings without loading YAML or prompting. The `load_config()` and
+`resolve_config_values()` helpers also accept `configSnapshot`; there is no
+process-global cache.
+
+Package planning uses the snapshot's original source documents, without reading
+or merging YAML again. The runner derives active plugin names from selected
+operation classes under `plugins.<directory>`, once prompting is complete, and
+calls `resolve_package_plan` from `lib.package_config` once per run. Both apt and
+pip receive copies of the resulting lists and source labels. The snapshot's
+generic `as_dict()` and `get_section()` views remain the ordinary merged YAML;
+they are not a recipe's final package plan.
+
+Direct package-operation `execute`/`gather_config` calls include core and root
+requests only, since they have no selected plugin operations. Use the shared
+runner with the full operation list to include plugins. `execute_with_config`
+continues to accept explicitly resolved lists. Only generic package operations
+set `packageKind` (`apt` or `pip`); their inherited `gather_config` also accepts
+the runner's `packagePlan`. Application operations that create venvs do not set it.
+
+An operation that overrides `gather_config` must accept the optional keyword-only
+`configSnapshot` argument and pass it through to the configuration helpers.
+For example, the partition operation uses
+`load_config('partition', configSnapshot=configSnapshot)` because its settings
+section differs from its operation module name. Most operations only need to
+implement `prompt_missing_values` and `apply`, and inherit snapshot handling.
 
 ### Orchestration YAML Shapes
 

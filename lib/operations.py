@@ -12,10 +12,9 @@ from typing import Any
 # Ensure project root is in sys.path
 sys.path.append(str(Path(__file__).resolve().parents[1])) # PROJECT_ROOT
 
-from lib.config import resolve_config_values
+from lib.config import ConfigSnapshot, load_config_snapshot, resolve_config_values
 from lib.managers import BaseManager, get_single_selection, interactive_create_manager
-
-import inspect
+from lib.package_config import PackageKind, PackagePlan, resolve_package_plan
 
 class OperationAbortedError(Exception):
     """Raised when an operation is intentionally aborted by the user."""
@@ -93,6 +92,9 @@ class OperationBase(ABC):
             `resolve_config_values` and operation-level prompting.
     """
 
+    # Generic package operations receive the run's resolved package plan.
+    packageKind: PackageKind | None = None
+
     def __init__(self, moduleName: str, name: str, requiredConfigs: dict[str, dict[str, object]]) -> None:
         self.moduleName = moduleName
         self.name = name
@@ -109,16 +111,31 @@ class OperationBase(ABC):
         """
         return True, ""
 
-    def gather_config(self, mgr: BaseManager) -> dict[str, Any]:
+    def gather_config(self, mgr: BaseManager, *, configSnapshot: ConfigSnapshot | None = None,
+                      packagePlan: PackagePlan | None = None) -> dict[str, Any]:
         """Resolve and prompt config for this operation.
 
         Args:
             mgr (BaseManager): Active manager instance.
+            configSnapshot: Shared configuration for this run. Direct calls
+                without a snapshot read fresh YAML.
+            packagePlan: Package requirements already resolved by the runner.
+                Direct package calls resolve core and root contributions only.
 
         Returns:
             dict[str, Any]: Resolved config values for this operation.
         """
-        allConfigsRaw, missingKeysRaw = resolve_config_values(self.moduleName, self.requiredConfigs)
+        if self.packageKind is not None:
+            if packagePlan is None:
+                if configSnapshot is None:
+                    configSnapshot = load_config_snapshot()
+                packagePlan = resolve_package_plan(configSnapshot, kinds=[self.packageKind])
+            allConfigsRaw = packagePlan.operation_config(self.packageKind)
+            missingKeysRaw = []
+        else:
+            allConfigsRaw, missingKeysRaw = resolve_config_values(
+                self.moduleName, self.requiredConfigs, configSnapshot=configSnapshot,
+            )
         allConfigs: dict[str, Any] = dict(allConfigsRaw)
         missingKeys = list(missingKeysRaw)
 
@@ -174,16 +191,17 @@ class OperationBase(ABC):
             joined = ', '.join(missingRequired)
             raise ValueError(f'Missing required config values: {joined}')
 
-    def execute(self, mgr: BaseManager) -> OperationLogRecord:
+    def execute(self, mgr: BaseManager, *, configSnapshot: ConfigSnapshot | None = None) -> OperationLogRecord:
         """Resolve config then apply this operation.
 
         Args:
             mgr (BaseManager): Active manager instance.
+            configSnapshot: Optional shared configuration for a direct call.
 
         Returns:
             OperationLogRecord: Structured operation execution record.
         """
-        allConfigs = self.gather_config(mgr)
+        allConfigs = self.gather_config(mgr, configSnapshot=configSnapshot)
         return self.execute_with_config(mgr, allConfigs)
 
     def execute_with_config(self, mgr: BaseManager, allConfigs: dict[str, Any]) -> OperationLogRecord:
@@ -306,102 +324,135 @@ class OperationPipeline:
             return OperationRunReport(records=[], selectedOperation=selectedOperation)
 
         with manager as mgr:
-            mgr.clear_operation_logs()
-            currentOperationName = selectedOperation
+            if selectedOperation == 'all':
+                selectedOperations = list(self.operations)
+            else:
+                selectedOperations = [op for op in self.operations if op.name == selectedOperation]
+                if not selectedOperations:
+                    print(f'Unknown operation: {selectedOperation}')
+                    return OperationRunReport(records=[], selectedOperation=selectedOperation)
+                selectedOperations = selectedOperations[:1]
+
             try:
-                selectedOperations: list[OperationBase] = []
-                if selectedOperation == 'all':
-                    selectedOperations = list(self.operations)
-                else:
-                    matchingOperation = next((op for op in self.operations if op.name == selectedOperation), None)
-                    if matchingOperation is None:
-                        print(f'Unknown operation: {selectedOperation}')
-                        return OperationRunReport(records=[], selectedOperation=selectedOperation)
-                    selectedOperations = [matchingOperation]
+                return run_operations_with_manager(mgr, selectedOperations, selectedOperation)
+            except ValueError as exc:
+                # Keep the standalone CLI's existing configuration-error exit code.
+                print(f"\nConfiguration Error: {exc}")
+                sys.exit(1)
 
-                preparedOperations: list[tuple[OperationBase, dict[str, Any]]] = []
-                for operation in selectedOperations:
-                    currentOperationName = operation.name
-                    try:
-                        preparedConfigs = operation.gather_config(mgr)
-                        preparedOperations.append((operation, preparedConfigs))
-                    except OperationAbortedError as abortEx:
-                        mgr.log_operation(OperationLogRecord(
-                            operationName=currentOperationName,
-                            changed=False,
-                            previousState=None,
-                            currentState=f"Skipped: {abortEx}",
-                            errors=[],
-                            fatal=False
-                        ))
-                        continue
 
-                for operation, preparedConfigs in preparedOperations:
-                    currentOperationName = operation.name
-                    operation.execute_with_config(mgr, preparedConfigs)
-            except (Exception, KeyboardInterrupt) as exc:
-                fatalRecord = OperationLogRecord(
-                    operationName=currentOperationName,
-                    changed=False,
-                    previousState=None,
-                    currentState=None,
-                    errors=[str(exc)],
-                    fatal=True,
-                )
-                mgr.log_operation(fatalRecord)
-                report = OperationRunReport(
-                    records=self._collect_log_records(mgr.get_operation_logs()),
-                    selectedOperation=selectedOperation,
-                )
-                self._print_report(report)
-                if isinstance(exc, ValueError):
-                    print(f"\nConfiguration Error: {exc}")
-                    sys.exit(1)
-                raise
+def run_operations_with_manager(mgr: BaseManager, operations: list[OperationBase], selectedName: str, *,
+                                configSnapshot: ConfigSnapshot | None = None) -> OperationRunReport:
+    """Prepare every operation from one snapshot, then execute in order.
 
-            report = OperationRunReport(
-                records=self._collect_log_records(mgr.get_operation_logs()),
-                selectedOperation=selectedOperation,
-            )
-            self._print_report(report)
-            return report
+    Both CLI entrypoints use this runner. A caller can reuse a snapshot across
+    recipes; otherwise this run loads one before gathering any operation.
+    Cancellation skips only the cancelled operation. Other preparation errors
+    prevent all execution, and fatal errors are logged before being re-raised.
+    Package contributions are resolved once after other operations prepare, so
+    cancelled plugins do not contribute. Execution retains recipe order; a
+    package installation failure stops the remaining operations.
 
-    @staticmethod
-    def _collect_log_records(rawLogs: list[Any]) -> list[OperationLogRecord]:
-        """Filter manager logs to OperationLogRecord entries.
+    Args:
+        mgr (BaseManager): Active manager context.
+        operations (list[OperationBase]): Operations to execute in order.
+        selectedName (str): Recipe or standalone selection used in the report.
+        configSnapshot: Loaded configuration to reuse, or None to load once.
 
-        Args:
-            rawLogs (list[Any]): Raw manager operation log entries.
+    Returns:
+        OperationRunReport: Aggregate operation report.
 
-        Returns:
-            list[OperationLogRecord]: Typed operation log records.
-        """
-        return [entry for entry in rawLogs if isinstance(entry, OperationLogRecord)]
+    Raises:
+        Exception: Re-raises uncaught operation exceptions after fatal log.
+    """
 
-    @staticmethod
-    def _print_report(report: OperationRunReport) -> None:
-        """Print a concise summary for operation pipeline execution.
+    mgr.clear_operation_logs()
+    currentOperationName = selectedName
 
-        Args:
-            report (OperationRunReport): Aggregate report to display.
-        """
-        if not report.records:
-            print('No operations executed.')
-            return
+    try:
+        if configSnapshot is None:
+            configSnapshot = load_config_snapshot()
+        preparedOperations: list[tuple[int, OperationBase, dict[str, Any]]] = []
+        packageOperations: list[tuple[int, OperationBase]] = []
+        for index, operation in enumerate(operations):
+            if operation.packageKind is not None:
+                packageOperations.append((index, operation))
+                continue
+            currentOperationName = operation.name
+            try:
+                preparedConfigs = operation.gather_config(mgr, configSnapshot=configSnapshot)
+                preparedOperations.append((index, operation, preparedConfigs))
+            except OperationAbortedError as abortEx:
+                mgr.log_operation(OperationLogRecord(currentOperationName, False, None, f"Skipped: {abortEx}", [], False))
+                continue
 
-        print('\nOperation summary:')
-        for record in report.records:
-            status = 'changed' if record.changed else 'no change'
+        if packageOperations:
+            currentOperationName = 'packages'
+            # Cancelled plugin operations do not contribute requirements.
+            activeOperations = [op for _, op, _ in preparedOperations] + [op for _, op in packageOperations]
+            selectedPlugins = {
+                type(operation).__module__.split('.')[1]
+                for operation in activeOperations
+                if type(operation).__module__.startswith('plugins.')
+            }
+            packageKinds = [op.packageKind for _, op in packageOperations if op.packageKind is not None]
+            packagePlan = resolve_package_plan(configSnapshot, selectedPlugins, packageKinds)
+            for index, operation in packageOperations:
+                currentOperationName = operation.name
+                preparedConfigs = operation.gather_config(mgr, configSnapshot=configSnapshot, packagePlan=packagePlan)
+                preparedOperations.append((index, operation, preparedConfigs))
+
+        for _, operation, preparedConfigs in sorted(preparedOperations, key=lambda item: item[0]):
+            currentOperationName = operation.name
+            record = operation.execute_with_config(mgr, preparedConfigs)
+            if operation.packageKind is not None and record.errors:
+                break
+    except (Exception, KeyboardInterrupt) as exc:
+        fatalRecord = OperationLogRecord(currentOperationName, False, None, None, [str(exc)], True)
+        mgr.log_operation(fatalRecord)
+        report = OperationRunReport(records=_collect_log_records(mgr.get_operation_logs()), selectedOperation=selectedName)
+        _print_report(report)
+        raise
+
+    report = OperationRunReport(records=_collect_log_records(mgr.get_operation_logs()), selectedOperation=selectedName)
+    _print_report(report)
+    return report
+
+
+def _collect_log_records(rawLogs: list[Any]) -> list[OperationLogRecord]:
+    """Filter manager logs to operation log records."""
+
+    return [entry for entry in rawLogs if isinstance(entry, OperationLogRecord)]
+
+
+def _print_report(report: OperationRunReport) -> None:
+    """Print a shared summary for recipe and standalone execution."""
+
+    if not report.records:
+        print('No operations executed.')
+        return
+
+    records = report.records
+    changed = sum(1 for record in records if record.changed)
+    errors = [err for record in records for err in record.errors]
+
+    print('\nOperation summary:')
+    print(f'{changed} changes of {len(report.records)} operations.')
+    if changed:
+        print("The following changes were made:")
+        for record in records:
+            if record.changed:
+                print(f"- {record.operationName}: {record.summary()}")
+        print("These operations did not result in any changes:")
+        for record in records:
+            if not record.changed:
+                print(f"- {record.operationName}: {record.summary()}")
+    if errors:
+        print('Encountered errors during operation setup:')
+        for record in records:
             if record.errors:
-                status = f'{status}, errors={len(record.errors)}'
-            if record.fatal:
-                status = f'{status}, fatal'
-            print(f'- {record.operationName}: {status}')
-            if record.previousState is not None or record.currentState is not None:
-                print(f'  previous: {record.previousState}')
-                print(f'  current:  {record.currentState}')
-            for err in record.errors:
-                print(f'  error:    {err}')
+                for error in record.errors:
+                    print(f'- {record.operationName}: {error}')
 
-
-__all__ = ['OperationLogRecord', 'OperationRunReport', 'OperationBase', 'OperationPipeline']
+__all__ = ['OperationLogRecord', 'OperationRunReport', 'OperationBase', 'OperationPipeline',
+           'OperationAbortedError', 'run_operations_with_manager']

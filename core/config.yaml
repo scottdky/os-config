@@ -18,6 +18,8 @@ network:
   # The wifi orchestration prompts for credentials and saves them for boot on images.
 
 packages:
+  # Defaults contribute whenever the corresponding packages operation runs.
+  # Root lists add packages; use root add/remove or replace to change this set.
   apt:
     - avahi-daemon  # Hostname discovery on the local network.
     - avahi-utils

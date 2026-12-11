@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from lib.config import load_merged_config
+from lib.config import load_config_snapshot
 from lib.managers import interactive_create_manager, get_single_selection
 from lib.orchestration import (
     build_operation_registry,
@@ -17,9 +17,9 @@ from lib.orchestration import (
 def run_install_cli() -> None:
     """Select a target, then run recipes against it until the user exits."""
 
-    mergedConfig = load_merged_config()
+    configSnapshot = load_config_snapshot()
     registry = build_operation_registry()
-    definedOrchestrations = parse_orchestrations_from_config(mergedConfig)
+    definedOrchestrations = parse_orchestrations_from_config(configSnapshot.as_dict())
 
     choices = list(definedOrchestrations.keys())
     customLabel = 'custom (manual operation selection)'
@@ -66,7 +66,7 @@ def run_install_cli() -> None:
                 print("Recipe is incompatible with this target. Returning to orchestration menu.")
                 continue
 
-            report = run_operations_with_manager(mgr, operations, selectedName)
+            report = run_operations_with_manager(mgr, operations, selectedName, configSnapshot=configSnapshot)
             if report.hasErrors or report.hasFatal:
                 print('Operation errors reported. Exiting installer.')
                 return

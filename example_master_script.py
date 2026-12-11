@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lib.managers import interactive_create_manager
+from lib.config import load_config_snapshot
 from core.hostname import HostnameOperation, PasswordOperation, UsernameOperation
 from core.region import LocaleOperation, TimezoneOperation
 
@@ -27,6 +28,9 @@ def run_full_setup():
     print("\n=== CONFIGURATION PHASE ===")
     print("Please provide all configuration values upfront.\n")
 
+    # Reuse one configuration snapshot for every operation in this run.
+    configSnapshot = load_config_snapshot()
+
     # Create manager
     manager = interactive_create_manager()
     if not manager:
@@ -40,14 +44,14 @@ def run_full_setup():
 
     with manager:
         print("--- Hostname Configuration ---")
-        hostnameConfig = hostnameOp.gather_config(manager)
-        usernameConfig = usernameOp.gather_config(manager)
-        #passwordConfig = passwordOp.gather_config(manager)
-        timezoneConfig = timzoneOp.gather_config(manager)
+        hostnameConfig = hostnameOp.gather_config(manager, configSnapshot=configSnapshot)
+        usernameConfig = usernameOp.gather_config(manager, configSnapshot=configSnapshot)
+        #passwordConfig = passwordOp.gather_config(manager, configSnapshot=configSnapshot)
+        timezoneConfig = timzoneOp.gather_config(manager, configSnapshot=configSnapshot)
 
         # Future modules would gather configs here:
         # print("\n--- Network Configuration ---")
-        # networkConfig = NetworkOperation().gather_config(manager)
+        # networkConfig = NetworkOperation().gather_config(manager, configSnapshot=configSnapshot)
 
         # Phase 2: Execute ALL operations (no prompts)
         print("\n" + "=" * 60)

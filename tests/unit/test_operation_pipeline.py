@@ -3,13 +3,24 @@
 import argparse
 import os
 import sys
+from unittest.mock import Mock
 
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
+from lib.config import ConfigSnapshot, ConfigSource
 from lib.managers import BaseManager, CommandResult
-from lib.operations import OperationBase, OperationLogRecord, OperationPipeline
+from lib.operations import (
+    OperationAbortedError, OperationBase, OperationLogRecord, OperationPipeline,
+    run_operations_with_manager,
+)
+
+
+@pytest.fixture(autouse=True)
+def empty_configuration(monkeypatch):
+    """Unit tests use an explicit empty configuration, never the developer's YAML."""
+    monkeypatch.setattr('lib.operations.load_config_snapshot', lambda: ConfigSnapshot())
 
 
 class _DummyManager(BaseManager):
@@ -38,7 +49,7 @@ class _BoolOperation(OperationBase):
     def __init__(self) -> None:
         super().__init__(moduleName='test', name='bool-op', requiredConfigs={})
 
-    def gather_config(self, mgr: BaseManager) -> dict[str, object]:
+    def gather_config(self, mgr: BaseManager, *, configSnapshot: ConfigSnapshot | None = None) -> dict[str, object]:
         _ = mgr
         return {}
 
@@ -57,7 +68,7 @@ class _RecordOperation(OperationBase):
     def __init__(self) -> None:
         super().__init__(moduleName='test', name='record-op', requiredConfigs={})
 
-    def gather_config(self, mgr: BaseManager) -> dict[str, object]:
+    def gather_config(self, mgr: BaseManager, *, configSnapshot: ConfigSnapshot | None = None) -> dict[str, object]:
         _ = mgr
         return {}
 
@@ -82,7 +93,7 @@ class _FailingOperation(OperationBase):
     def __init__(self) -> None:
         super().__init__(moduleName='test', name='failing-op', requiredConfigs={})
 
-    def gather_config(self, mgr: BaseManager) -> dict[str, object]:
+    def gather_config(self, mgr: BaseManager, *, configSnapshot: ConfigSnapshot | None = None) -> dict[str, object]:
         _ = mgr
         return {}
 
@@ -104,7 +115,7 @@ class _TrackingOperation(OperationBase):
         self.applyCalls = 0
         self.gatherException = gatherException
 
-    def gather_config(self, mgr: BaseManager) -> dict[str, object]:
+    def gather_config(self, mgr: BaseManager, *, configSnapshot: ConfigSnapshot | None = None) -> dict[str, object]:
         _ = mgr
         self.gatherCalls += 1
         if self.gatherException is not None:
@@ -206,3 +217,107 @@ def test_pipeline_all_preflight_aborts_before_any_apply(monkeypatch):
     assert len(logs) == 1
     assert logs[0].fatal is True
     assert logs[0].operationName == 'second-op'
+
+
+class _ConfiguredOperation(OperationBase):
+    """Exercise normal snapshot lookup and operation-specific prompting."""
+
+    def __init__(self, name, events):
+        super().__init__('example', name, {'answer': {'type': 'str'}, 'default': {'default': 42}})
+        self.events = events
+
+    def prompt_missing_values(self, mgr, configsToPrompt, allConfigs):
+        assert configsToPrompt == {'answer': None}
+        self.events.append(('prompt', self.name))
+        allConfigs['nested']['items'].append(self.name)
+        return {'answer': self.name}
+
+    def apply(self, mgr, configs):
+        self.events.append(('apply', self.name, list(configs['nested']['items']), configs['answer']))
+        assert configs['default'] == 42
+        configs['nested']['items'].append('applied')
+        return OperationLogRecord(self.name, True)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('entrypoint', ['standalone', 'orchestration'])
+def test_entrypoints_load_once_prepare_all_and_isolate_operation_values(monkeypatch, entrypoint):
+    snapshot = ConfigSnapshot([
+        ConfigSource('<test>', 'root', {'example': {'nested': {'items': ['original']}}}),
+    ])
+    load = Mock(return_value=snapshot)
+    monkeypatch.setattr('lib.operations.load_config_snapshot', load)
+    events = []
+    operations = [_ConfiguredOperation(name, events) for name in ('first', 'second')]
+    manager = _DummyManager()
+
+    if entrypoint == 'standalone':
+        monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', lambda self: argparse.Namespace(operation='all'))
+        report = OperationPipeline(operations, managerFactory=lambda: manager).run_cli('test snapshots')
+    else:
+        report = run_operations_with_manager(manager, operations, 'example')
+
+    load.assert_called_once_with()
+    assert events == [
+        ('prompt', 'first'), ('prompt', 'second'),
+        ('apply', 'first', ['original', 'first'], 'first'),
+        ('apply', 'second', ['original', 'second'], 'second'),
+    ]
+    assert len(report.records) == 2 and report.changed and not report.hasErrors
+    assert snapshot.get_section('example') == {'nested': {'items': ['original']}}
+
+
+@pytest.mark.unit
+def test_direct_execution_and_runner_accept_existing_snapshot(monkeypatch):
+    snapshot = ConfigSnapshot([
+        ConfigSource('<test>', 'root', {'example': {'nested': {'items': ['original']}}}),
+    ])
+    load = Mock(side_effect=AssertionError('Supplied snapshot must avoid file loading'))
+    monkeypatch.setattr('lib.operations.load_config_snapshot', load)
+    monkeypatch.setattr('lib.config.load_config_snapshot', load)
+    manager = _DummyManager()
+    events = []
+    operation = _ConfiguredOperation('direct', events)
+
+    assert operation.execute(manager, configSnapshot=snapshot).changed
+    report = run_operations_with_manager(manager, [operation], 'reused', configSnapshot=snapshot)
+
+    assert report.changed and len(report.records) == 1  # Runner clears earlier run logs.
+    load.assert_not_called()
+    assert events == [
+        ('prompt', 'direct'), ('apply', 'direct', ['original', 'direct'], 'direct'),
+        ('prompt', 'direct'), ('apply', 'direct', ['original', 'direct'], 'direct'),
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('entrypoint', ['standalone', 'orchestration'])
+def test_cancelled_operation_is_skipped_without_cancelling_other_operations(monkeypatch, entrypoint):
+    manager = _DummyManager()
+    skipped = _TrackingOperation('skipped', OperationAbortedError('cancelled'))
+    remaining = _TrackingOperation('remaining')
+
+    if entrypoint == 'standalone':
+        monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', lambda self: argparse.Namespace(operation='all'))
+        report = OperationPipeline([skipped, remaining], managerFactory=lambda: manager).run_cli('test cancellation')
+    else:
+        report = run_operations_with_manager(manager, [skipped, remaining], 'cancellation')
+
+    assert skipped.applyCalls == 0 and remaining.applyCalls == 1
+    assert report.records[0].operationName == 'skipped'
+    assert report.records[0].currentState == 'Skipped: cancelled'
+    assert not report.hasErrors and not report.hasFatal
+
+
+@pytest.mark.unit
+def test_shared_runner_preparation_failure_prevents_all_execution():
+    manager = _DummyManager()
+    first = _TrackingOperation('first')
+    failing = _TrackingOperation('failing', ValueError('invalid settings'))
+
+    with pytest.raises(ValueError, match='invalid settings'):
+        run_operations_with_manager(manager, [first, failing], 'failed recipe')
+
+    assert first.applyCalls == failing.applyCalls == 0
+    record, = manager.get_operation_logs()
+    assert record.operationName == 'failing' and record.fatal

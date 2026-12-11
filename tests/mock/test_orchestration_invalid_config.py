@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
 import install
+from lib.config import ConfigSnapshot, ConfigSource
 from lib.orchestration import parse_orchestrations_from_config
 
 
@@ -39,7 +40,8 @@ def test_parse_raises_on_invalid_module_operations_shape():
 def test_run_install_cli_surfaces_invalid_config_error(monkeypatch):
     """CLI should surface orchestration config validation errors."""
 
-    monkeypatch.setattr(install, 'load_merged_config', lambda: {'orchestrations': 'invalid'})
+    snapshot = ConfigSnapshot([ConfigSource('<test>', 'root', {'orchestrations': 'invalid'})])
+    monkeypatch.setattr(install, 'load_config_snapshot', lambda: snapshot)
 
     with pytest.raises(ValueError, match="'orchestrations' must be a mapping"):
         install.run_install_cli()

@@ -8,8 +8,8 @@ import pkgutil
 from typing import Any
 from typing import cast
 
-from lib.managers import BaseManager, get_multi_selection
-from lib.operations import OperationBase, OperationLogRecord, OperationRunReport, OperationAbortedError
+from lib.managers import get_multi_selection
+from lib.operations import OperationBase, run_operations_with_manager
 
 
 @dataclass
@@ -291,85 +291,6 @@ def choose_custom_operations(registry: dict[str, dict[str, OperationBase]]) -> l
 
     return selected
 
-
-def run_operations_with_manager(mgr: BaseManager, operations: list[OperationBase], selectedName: str) -> OperationRunReport:
-    """Run operations with preflight config gather and aggregated reporting.
-
-    Args:
-        mgr (BaseManager): Active manager context.
-        operations (list[OperationBase]): Operations to execute in order.
-        selectedName (str): Selected orchestration label for reporting.
-
-    Returns:
-        OperationRunReport: Aggregate operation report.
-
-    Raises:
-        Exception: Re-raises uncaught operation exceptions after fatal log.
-    """
-
-    mgr.clear_operation_logs()
-    currentOperationName = selectedName
-
-    try:
-        preparedOperations: list[tuple[OperationBase, dict[str, Any]]] = []
-        for operation in operations:
-            currentOperationName = operation.name
-            try:
-                preparedConfigs = operation.gather_config(mgr)
-                preparedOperations.append((operation, preparedConfigs))
-            except OperationAbortedError as abortEx:
-                mgr.log_operation(OperationLogRecord(currentOperationName, False, None, f"Skipped: {abortEx}", [], False))
-                continue
-
-        for operation, preparedConfigs in preparedOperations:
-            currentOperationName = operation.name
-            operation.execute_with_config(mgr, preparedConfigs)
-    except (Exception, KeyboardInterrupt) as exc:
-        fatalRecord = OperationLogRecord(currentOperationName, False, None, None, [str(exc)], True)
-        mgr.log_operation(fatalRecord)
-        report = OperationRunReport(records=_collect_log_records(mgr.get_operation_logs()), selectedOperation=selectedName)
-        _print_report(report)
-        raise
-
-    report = OperationRunReport(records=_collect_log_records(mgr.get_operation_logs()), selectedOperation=selectedName)
-    _print_report(report)
-    return report
-
-
-def _collect_log_records(rawLogs: list[Any]) -> list[OperationLogRecord]:
-    """Filter manager logs to operation log records."""
-
-    return [entry for entry in rawLogs if isinstance(entry, OperationLogRecord)]
-
-
-def _print_report(report: OperationRunReport) -> None:
-    """Print concise report for orchestration execution."""
-
-    if not report.records:
-        print('No operations executed.')
-        return
-
-    records = report.records
-    changed = sum(1 for record in records if record.changed)
-    errors = [err for record in records for err in record.errors]
-
-    print('\nOperation summary:')
-    print(f'{changed} changes of {len(report.records)} operations.')
-    if changed:
-        print("The following changes were made:")
-        for record in records:
-            if record.changed:
-                print(f"- {record.operationName}: {record.summary()}")
-        print("These operations did not result in any changes:")
-        for record in records:
-            if not record.changed:
-                print(f"- {record.operationName}: {record.summary()}")
-    if errors:
-        print('Encountered errors during operation setup:')
-        for record in records:
-            if record.errors:
-                for error in record.errors:
-                    print(f'- {record.operationName}: {error}')
 
 __all__ = [
     'OperationSpec',

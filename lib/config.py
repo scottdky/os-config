@@ -21,18 +21,67 @@ YAML value rules (per operation section):
             default applies, it is reported as missing and prompted later.
 
 Resolution flow:
-        1) ``resolve_config_values``: load YAML + apply static defaults + report
-             missing keys (no prompting).
-    2) Operation layer prompts unresolved keys (``OperationBase.prompt_missing_values``).
+    1) Load a ``ConfigSnapshot`` once for an installer session or standalone run.
+    2) ``resolve_config_values``: copy an operation's values from the snapshot,
+       apply static defaults, and report missing keys (no prompting).
+    3) Operation layer prompts unresolved keys (``OperationBase.prompt_missing_values``).
 """
 
+from collections.abc import Iterable
+from copy import deepcopy
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 import yaml
 from yaml.parser import ParserError
 from yaml.scanner import ScannerError
 
 CONFIG_FILE = 'config.yaml'
+
+
+@dataclass(frozen=True)
+class ConfigSource:
+    """One YAML file before merging, with its place in the configuration hierarchy.
+
+    ``path`` is the absolute discovery path, preserving plugin ownership when
+    the file is a symlink. ``pluginName`` is the directory immediately beneath
+    plugins, or None for core, root, and a shared plugins/config.yaml file.
+    """
+
+    path: str
+    layer: Literal['core', 'plugin', 'root']
+    values: Dict[str, Any] = field(repr=False)
+    pluginName: str | None = None
+
+
+class ConfigSnapshot:
+    """A loaded configuration, independent of later file edits or caller mutations.
+
+    Sources are retained in precedence order for inspection and future
+    source-specific resolution. Accessors return independent copies; operation
+    prompting and execution cannot modify another operation's settings.
+    """
+
+    def __init__(self, sources: Iterable[ConfigSource] = ()) -> None:
+        self._sources = tuple(deepcopy(source) for source in sources)
+        self._mergedConfig: Dict[str, Any] = {}
+        for source in self._sources:
+            _deep_merge(self._mergedConfig, deepcopy(source.values))
+
+    @property
+    def sources(self) -> tuple[ConfigSource, ...]:
+        """Return the original source documents and metadata in load order."""
+        return deepcopy(self._sources)
+
+    def as_dict(self) -> Dict[str, Any]:
+        """Return a copy of the complete merged configuration."""
+        return deepcopy(self._mergedConfig)
+
+    def get_section(self, operation: str) -> Dict[str, Any]:
+        """Return an independent operation section, or {} for a non-mapping."""
+        section = self._mergedConfig.get(operation, {})
+        return deepcopy(section) if isinstance(section, dict) else {}
+
 
 BOOL_TRUE = {"true", "yes", "on", "1"}
 BOOL_FALSE = {"false", "no", "off", "0"}
@@ -112,23 +161,27 @@ def _get_project_root() -> str:
     return str(Path(__file__).resolve().parents[1])
 
 def _find_config_files() -> list[str]:
-    """Finds all config.yaml files in core, plugins, and root, sorted by depth (deepest first)."""
+    """Find configs in precedence order: core, alphabetical plugins, then root.
+
+    Paths within core and plugins are sorted alphabetically relative to their
+    search root. Preserve discovery paths so a symlink's destination does not
+    change its precedence or source plugin.
+    """
     rootPath = Path(_get_project_root())
     foundFiles: list[Path] = []
 
     for searchRoot in (rootPath / 'core', rootPath / 'plugins'):
         if searchRoot.exists():
-            foundFiles.extend(searchRoot.rglob(CONFIG_FILE))
+            foundFiles.extend(sorted(
+                searchRoot.rglob(CONFIG_FILE),
+                key=lambda path: path.relative_to(searchRoot).as_posix(),
+            ))
 
     rootConfig = rootPath / CONFIG_FILE
     if rootConfig.exists():
         foundFiles.append(rootConfig)
 
-    # Deduplicate and sort by depth descending (deepest first)
-    # Deeper files are loaded first, then overwritten by shallower files (higher in tree)
-    uniqueFiles = {f.resolve() for f in foundFiles}
-    sortedFiles = sorted(uniqueFiles, key=lambda f: len(f.parts), reverse=True)
-    return [str(path) for path in sortedFiles]
+    return [str(path) for path in foundFiles]
 
 def _deep_merge(base: Dict[str, Any], update: Dict[str, Any]) -> None:
     """Recursively merge update dict into base dict. Returns nothing, modifies base in place."""
@@ -138,43 +191,52 @@ def _deep_merge(base: Dict[str, Any], update: Dict[str, Any]) -> None:
         else:
             base[k] = v
 
-def _load_and_merge_configs() -> Dict[str, Any]:
-    """Loads all found configs and merges them sequentially."""
-    files = _find_config_files()
-    final_config: Dict[str, Any] = {}
+def load_config_snapshot() -> ConfigSnapshot:
+    """Read each discovered YAML file once and retain its source and values."""
+    rootPath = Path(_get_project_root())
+    sources: list[ConfigSource] = []
 
-    # Iterate from deepest to shallowest
-    for fpath in files:
+    for fpath in _find_config_files():
         try:
             with open(fpath, 'r', encoding='utf-8') as f:
                 data = yaml.safe_load(f) or {}
-                # Shallow files override deep files, so we merge INTO the existing structure
-                # (which starts empty, then gets deep content, then gets shallow content)
-                # Wait: if we process deepest first, then `final_config` has deep content.
-                # Then we process shallow. Shallow content should OVERRIDE.
-                # `_deep_merge(base, update)`: update overrides base.
-                # So we want `base` to be the accumulated config (from deep), and `update` to be current shallow config?
-                # YES.
-                # Example:
-                # 1. Deep file: {a: 1} -> final_config = {a: 1}
-                # 2. Shallow file: {a: 2} -> _deep_merge({a: 1}, {a: 2}) -> final_config = {a: 2}
-                # Correct.
-                _deep_merge(final_config, data)
         except (OSError, ParserError, ScannerError) as e:
             print(f"Warning: Failed to load config file {fpath}: {e}")
+            continue
 
-    return final_config
+        relativePath = Path(fpath).relative_to(rootPath)
+        pluginName = None
+        layer: Literal['core', 'plugin', 'root']
+        if relativePath == Path(CONFIG_FILE):
+            layer = 'root'
+        elif relativePath.parts[0] == 'core':
+            layer = 'core'
+        else:
+            layer = 'plugin'
+            if len(relativePath.parts) > 2:
+                pluginName = relativePath.parts[1]
+        sources.append(ConfigSource(fpath, layer, data, pluginName))
+
+    return ConfigSnapshot(sources)
+
+
+def _load_and_merge_configs() -> Dict[str, Any]:
+    """Load a fresh snapshot and return its merged values for legacy callers."""
+    return load_config_snapshot().as_dict()
 
 
 def load_merged_config() -> Dict[str, Any]:
-    """Load and return the fully merged configuration tree.
+    """Load fresh YAML and return the fully merged configuration tree.
+
+    Use ``load_config_snapshot`` when multiple operations should share one load.
 
     Returns:
         Dict[str, Any]: Merged config values from all discovered config files.
     """
     return _load_and_merge_configs()
 
-def load_config(operation: str, requiredConfigs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def load_config(operation: str, requiredConfigs: Optional[Dict[str, Any]] = None,
+                *, configSnapshot: ConfigSnapshot | None = None) -> Dict[str, Any]:
     """Load merged YAML configuration for one operation section.
 
     Additional info (multi-line): this function only reads and returns values
@@ -185,16 +247,16 @@ def load_config(operation: str, requiredConfigs: Optional[Dict[str, Any]] = None
         operation (str): Section name to load from YAML hierarchy.
         requiredConfigs (Dict[str, Any], optional): Unused compatibility
             parameter retained for legacy callers.
+        configSnapshot: Already loaded configuration. Without one, load fresh
+            YAML for this call; there is no process-global cache.
 
     Returns:
         Dict[str, Any]: Values found under the operation section.
     """
     _ = requiredConfigs
-    configPars = _load_and_merge_configs()
-    opConfig = configPars.get(operation, {})
-    if isinstance(opConfig, dict):
-        return opConfig.copy()
-    return {}
+    if configSnapshot is None:
+        configSnapshot = load_config_snapshot()
+    return configSnapshot.get_section(operation)
 
 
 def _with_schema_defaults(requiredConfigs: Dict[str, Any], configValues: Dict[str, Any]) -> Dict[str, Any]:
@@ -207,7 +269,7 @@ def _with_schema_defaults(requiredConfigs: Dict[str, Any], configValues: Dict[st
     Returns:
         Dict[str, Any]: New config dict with schema defaults applied.
     """
-    resolvedConfig = configValues.copy()
+    resolvedConfig = deepcopy(configValues)
 
     for key, schema in requiredConfigs.items():
         if key in resolvedConfig:
@@ -215,7 +277,7 @@ def _with_schema_defaults(requiredConfigs: Dict[str, Any], configValues: Dict[st
 
         defaultValue = schema.get('default')
         if defaultValue is not None:
-            resolvedConfig[key] = defaultValue
+            resolvedConfig[key] = deepcopy(defaultValue)
 
     return resolvedConfig
 
@@ -245,7 +307,8 @@ def get_missing_required_keys(requiredConfigs: Dict[str, Any], configValues: Dic
 
 
 def resolve_config_values(operation: str, requiredConfigs: Dict[str, Any],
-                          overrides: Dict[str, Any] | None = None) -> tuple[Dict[str, Any], list[str]]:
+                          overrides: Dict[str, Any] | None = None, *,
+                          configSnapshot: ConfigSnapshot | None = None) -> tuple[Dict[str, Any], list[str]]:
     """Resolve operation config values without prompting.
 
     Additional info (multi-line): this function is intended for pre-mount
@@ -256,11 +319,12 @@ def resolve_config_values(operation: str, requiredConfigs: Dict[str, Any],
         operation (str): Section name in config.yaml.
         requiredConfigs (Dict[str, Any]): Schema dict for the operation.
         overrides (Dict[str, Any] | None): Optional in-memory overrides.
+        configSnapshot: Reuse this loaded configuration instead of reading YAML.
 
     Returns:
         tuple[Dict[str, Any], list[str]]: Resolved values and unresolved required keys.
     """
-    configValues = load_config(operation)
+    configValues = load_config(operation, configSnapshot=configSnapshot)
 
     if overrides:
         configValues.update(overrides)

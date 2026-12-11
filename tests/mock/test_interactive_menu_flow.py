@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 import install
+from lib.config import ConfigSnapshot, ConfigSource
 from lib.managers import factory as cmd_manager
 from lib.managers import SDCardManager
 from lib.operations import OperationLogRecord, OperationRunReport
@@ -64,12 +65,13 @@ def installer_session(monkeypatch):
     """Installer with fake target and operations; no mounts or OS changes."""
     operation = mock.Mock(name='operation')
     operation.is_manager_compatible.return_value = (True, '')
-    monkeypatch.setattr(install, 'load_merged_config', lambda: {
+    snapshot = ConfigSnapshot([ConfigSource('<test>', 'root', {
         'orchestrations': {
             'prepare': {'test': ['operation']},
             'configure': {'test': ['operation']},
         },
-    })
+    })])
+    monkeypatch.setattr(install, 'load_config_snapshot', mock.Mock(return_value=snapshot))
     monkeypatch.setattr(install, 'build_operation_registry', lambda: {'test': {'operation': operation}})
     manager = mock.MagicMock(name='target')
     manager.__enter__.return_value = manager
@@ -95,9 +97,10 @@ def test_installer_selects_target_first_and_reuses_it(installer_session, monkeyp
     monkeypatch.setattr(install, 'get_single_selection', select_recipe)
     install.run_install_cli()
 
+    install.load_config_snapshot.assert_called_once_with()
     assert runRecipe.call_args_list == [
-        mock.call(manager, [operation], 'prepare'),
-        mock.call(manager, [operation], 'configure'),
+        mock.call(manager, [operation], 'prepare', configSnapshot=install.load_config_snapshot.return_value),
+        mock.call(manager, [operation], 'configure', configSnapshot=install.load_config_snapshot.return_value),
     ]
     manager.__exit__.assert_called_once_with(None, None, None)
 
@@ -143,7 +146,7 @@ def test_installer_custom_cancel_and_incompatible_recipe_return_to_menu(installe
     install.run_install_cli()
 
     selectTarget.assert_called_once_with()
-    runRecipe.assert_called_once_with(manager, [operation], 'configure')
+    runRecipe.assert_called_once_with(manager, [operation], 'configure', configSnapshot=install.load_config_snapshot.return_value)
     manager.__exit__.assert_called_once_with(None, None, None)
 
 

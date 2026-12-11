@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
 import lib.operations as operationsModule
+from lib.config import ConfigSnapshot
 from lib.managers import BaseManager, CommandResult
 from lib.operations import OperationBase, OperationLogRecord, OperationPipeline
 
@@ -92,7 +93,7 @@ def test_pipeline_aborts_on_keyboard_interrupt_during_prompt(monkeypatch):
     pipeline = OperationPipeline(operations=[operation], managerFactory=lambda: manager)
 
     monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', lambda self: argparse.Namespace(operation='prompt-op'))
-    monkeypatch.setattr(operationsModule, 'resolve_config_values', lambda moduleName, requiredConfigs: ({}, ['value']))
+    monkeypatch.setattr(operationsModule, 'load_config_snapshot', lambda: ConfigSnapshot())
     monkeypatch.setattr('builtins.input', lambda prompt='': (_ for _ in ()).throw(KeyboardInterrupt()))
 
     with pytest.raises(KeyboardInterrupt):
@@ -113,7 +114,7 @@ def test_pipeline_aborts_on_eoferror_during_prompt(monkeypatch):
     pipeline = OperationPipeline(operations=[operation], managerFactory=lambda: manager)
 
     monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', lambda self: argparse.Namespace(operation='prompt-op'))
-    monkeypatch.setattr(operationsModule, 'resolve_config_values', lambda moduleName, requiredConfigs: ({}, ['value']))
+    monkeypatch.setattr(operationsModule, 'load_config_snapshot', lambda: ConfigSnapshot())
     monkeypatch.setattr('builtins.input', lambda prompt='': (_ for _ in ()).throw(EOFError('input stream closed')))
 
     with pytest.raises(EOFError, match='input stream closed'):

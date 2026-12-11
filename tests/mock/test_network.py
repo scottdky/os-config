@@ -236,7 +236,7 @@ def test_wifi_prompt_preserves_spaces_and_accepts_open_network(wifi_image, monke
     values = op.prompt_missing_values(wifi_image, {'wifi_ssid': '', 'wifi_password': ''}, {})
     assert values == {'wifi_ssid': ' My Network ', 'wifi_password': ' my password '}
     assert not any(cmd.startswith('iwgetid') for cmd, _ in wifi_image.run_history)
-    monkeypatch.setattr('lib.config.load_config', lambda module: {
+    monkeypatch.setattr('lib.config.load_config', lambda module, **kwargs: {
         'wifi_country': 'US', 'wifi_ssid': 'OpenNetwork', 'wifi_password': ''})
     monkeypatch.setattr('getpass.getpass', lambda prompt: '')
     assert op.gather_config(wifi_image)['wifi_password'] == ''

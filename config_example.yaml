@@ -2,7 +2,8 @@
 # The installer loads config.yaml, not this example file.
 # Only the selected orchestration recipe runs.
 # Empty strings prompt for required values; null does not.
-# Lists replace inherited lists; mappings merge with inherited settings.
+# Lists replace inherited lists, except packages.apt/pip, whose lists add packages.
+# Mappings merge with inherited settings. See core/packages.md for package rules.
 
 hostname:
   hostname: ""  # Prompt; Enter keeps the current hostname. Example: "workshop-pi".
@@ -22,7 +23,10 @@ network:
   # The wifi orchestration saves the connection for the Pi's next boot.
 
 packages:
-  # OS packages to install with apt.
+  # Add OS packages to the core and selected plugins' defaults; duplicates install once.
+  # Alternatively: apt: {add: [screen], remove: [wget]}
+  # To ignore ALL inherited apt packages: apt: {replace: [curl, git]}
+  # To request no apt packages: apt: {replace: []}
   apt:
     - avahi-daemon
     - avahi-utils
@@ -45,7 +49,8 @@ packages:
     - wget
     - zip
   # pip installs globally with --break-system-packages, not into a virtualenv.
-  # Replace [] with a list, for example [requests], to install Python packages.
+  # [] adds nothing; it does not clear inherited packages. Use {replace: []} to clear.
+  # Example override: pip: {remove: [requests], add: ["requests>=2.32,<3"]}
   pip: []
 
 custom_files:
