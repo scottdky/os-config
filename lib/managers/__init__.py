@@ -1,7 +1,7 @@
 """Manager package for incremental cmd_manager modularization."""
 
 from .util import get_single_selection, get_multi_selection
-from .base import BaseManager, CommandResult, CommandExecutionError, DEFAULT_MOUNT_PATH
+from .base import BaseManager, TargetUser, FileMetadata, CommandResult, CommandExecutionError, DEFAULT_MOUNT_PATH
 from .local import LocalManager
 from .remote import SSHManager
 from .image import BaseImageManager, ImageFileManager, SDCardManager
@@ -11,6 +11,8 @@ __all__ = [
     'get_single_selection',
     'get_multi_selection',
     'BaseManager',
+    'TargetUser',
+    'FileMetadata',
     'CommandResult',
     'CommandExecutionError',
     'DEFAULT_MOUNT_PATH',

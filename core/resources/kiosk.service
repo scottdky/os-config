@@ -3,15 +3,15 @@ Description=Kiosk Wayland Session
 After=multi-user.target graphical.target
 
 [Service]
-User=pi
+User={{USER}}
 TTYPath=/dev/tty1
 PAMName=login
-Environment="XDG_RUNTIME_DIR=/run/user/1000"
-Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
+Environment="XDG_RUNTIME_DIR=/run/user/{{UID}}"
+Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{{UID}}/bus"
 Environment="WLR_NO_HARDWARE_CURSORS=1"
 Restart=always
 TimeoutStartSec=10
-ExecStart=/usr/bin/cage -d -- /home/pi/bin/scripts/startkiosk.sh
+ExecStart=/usr/bin/cage -d -- "{{STARTKIOSK}}"
 StandardError=journal
 
 [Install]

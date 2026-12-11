@@ -7,11 +7,12 @@ after finalize_readonly removes the deployment hold marker, then reboots.
 """
 import sys
 import os
+import shlex
 from pathlib import Path
 from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parents[1])) # PROJECT_ROOT
-from lib.managers import BaseManager
+from lib.managers import BaseManager, TargetUser
 from lib.operations import OperationBase, OperationLogRecord, OperationPipeline
 from lib.fstab import Fstab
 from core.deployment import prepare_deployment
@@ -21,6 +22,7 @@ class ReadonlyOperation(OperationBase):
     """Operation class for setting up a read-only filesystem."""
 
     READONLY = 'readonly'
+    usesTargetUser = True
     REQUIRED_CONFIGS = {}
 
     def __init__(self) -> None:
@@ -79,28 +81,28 @@ class ReadonlyOperation(OperationBase):
         link_parent = os.path.dirname(link_dest) # To check /tmp exists or other mounts
 
         # If it is already a symlink, assume we're good
-        chk_link = mgr.run(f"test -L {target}", sudo=True)
+        chk_link = mgr.run(f"test -L {shlex.quote(target)}", sudo=True)
         if chk_link.returnCode == 0:
             return False
 
-        chk_exists = mgr.exists(target)
+        chk_exists = mgr.file_metadata(target) is not None
         if chk_exists:
             target_bck = f"{target}.bck"
-            mgr.run(f"mv {target} {target_bck}", sudo=True)
+            mgr.run_or_raise(f"mv {shlex.quote(target)} {shlex.quote(target_bck)}", sudo=True)
 
             # Since some systemd setups might fail to start if the symlinked location
             # doesn't exist *before* they start, making the symlink just point to /tmp
             # is best, since /tmp is reliably built before networking starts
-            mgr.run(f"ln -s {link_dest} {target}", sudo=True)
+            mgr.run_or_raise(f"ln -s {shlex.quote(link_dest)} {shlex.quote(target)}", sudo=True)
             changed = True
         else:
             # Maybe the dir does not exist, just create the symlink directly
-            mgr.run(f"ln -s {link_dest} {target}", sudo=True)
+            mgr.run_or_raise(f"ln -s {shlex.quote(link_dest)} {shlex.quote(target)}", sudo=True)
             changed = True
 
         return changed
 
-    def _setup_symlinks(self, mgr: BaseManager) -> bool:
+    def _setup_symlinks(self, mgr: BaseManager, targetUser: TargetUser) -> bool:
         changed = False
 
         changed |= self._move_and_link(mgr, '/var/lib/dhcp', '/tmp')
@@ -130,8 +132,8 @@ class ReadonlyOperation(OperationBase):
                 changed = True
 
         # Manage chromium
-        chromium_cfg = '/home/pi/.config/chromium'
-        if mgr.run(f'test -d {chromium_cfg}', sudo=True).returnCode == 0:
+        chromium_cfg = str(targetUser.home / '.config' / 'chromium')
+        if mgr.run(f'test -d {shlex.quote(chromium_cfg)}', sudo=True).returnCode == 0:
             changed |= self._move_and_link(mgr, chromium_cfg, '/tmp')
 
         return changed
@@ -206,9 +208,10 @@ class ReadonlyOperation(OperationBase):
 
         return changed
 
-    def _add_bash_commands(self, mgr: BaseManager) -> bool:
-        """Add bash alias scripts rw and ro and give them nopasswd execution to 'pi'."""
+    def _add_bash_commands(self, mgr: BaseManager, targetUser: TargetUser | None = None) -> bool:
+        """Install root-owned rw/ro scripts and update the selected user's sudoers file."""
         changed = False
+        targetUser = targetUser or mgr.resolve_user()
 
         for mode in ('ro', 'rw'):
             script = f"""#!/bin/bash
@@ -222,26 +225,22 @@ elif mountpoint -q /boot; then
 fi
 """
             scriptPath = f'/usr/local/bin/{mode}'
-            if mgr.read_file(scriptPath, sudo=True) != script:
-                mgr.write_file(scriptPath, script, sudo=True)
-                mgr.run_or_raise(f'chmod 700 {scriptPath}', sudo=True)
-                changed = True
+            changed |= mgr.write_managed_file(scriptPath, script, owner='root', mode='0700')
 
         # Sudoers edit
-        sudoers_file = '/etc/sudoers.d/010_pi-nopasswd'
-        if mgr.exists(sudoers_file):
-            content = mgr.read_file(sudoers_file, sudo=True)
-            if mgr.set_config_line(sudoers_file, 'pi ALL=(ALL) NOPASSWD: ALL', enable=False, sudo=True):
-                changed = True
-
-            # The explicit replacements
-            if not 'NOPASSWD: /sbin/halt' in content:
-                mgr.append(sudoers_file, 'pi ALL=(ALL) NOPASSWD: /sbin/halt, /sbin/reboot, /usr/local/bin/rw, /usr/local/bin/ro', sudo=True)
-                changed = True
+        sudoers_file = f'/etc/sudoers.d/010_{targetUser.name}-nopasswd'
+        if mgr.file_metadata(sudoers_file) is not None:
+            content = mgr.run_or_raise(f'cat -- {shlex.quote(sudoers_file)}', sudo=True).stdout
+            unrestricted = f'{targetUser.name} ALL=(ALL) NOPASSWD: ALL'
+            content = '\n'.join('#' + line if line.strip() == unrestricted else line
+                                for line in content.split('\n'))
+            content = mgr.append_text(content, f'{targetUser.name} ALL=(ALL) NOPASSWD: '
+                                      '/sbin/halt, /sbin/reboot, /usr/local/bin/rw, /usr/local/bin/ro')
+            changed |= mgr.write_managed_file(sudoers_file, content, owner='root', mode='0440')
 
         return changed
 
-    def _setup_prompt(self, mgr: BaseManager) -> bool:
+    def _setup_prompt(self, mgr: BaseManager, targetUser: TargetUser) -> bool:
         """Setup custom bash prompt indicating readonly/readwrite state."""
         changed = False
 
@@ -256,24 +255,17 @@ fi
             ''
         ]
 
-        tgt_script = '/home/pi/.bash_prompt.py'
+        tgt_script = targetUser.home / '.bash_prompt.py'
         src_script = Path(__file__).resolve().parent / 'resources' / 'bash_prompt.py'
 
-        content_local = src_script.read_text(encoding='utf-8')
-        content_remote = mgr.read_file(tgt_script, sudo=True)
-        if content_local != content_remote:
-            mgr.put(str(src_script), tgt_script, sudo=True)
-            mgr.run(f'chmod +x {tgt_script}', sudo=True)
-            mgr.run(f'chown pi:pi {tgt_script}', sudo=True)
-            changed = True
+        changed |= mgr.install_file(src_script, tgt_script, owner=targetUser, mode='0755')
 
-        bashrc_file = '/home/pi/.bashrc'
-        if mgr.exists(bashrc_file):
-            bashrc_content = mgr.read_file(bashrc_file, sudo=True)
+        bashrc_file = str(targetUser.home / '.bashrc')
+        if mgr.file_metadata(bashrc_file) is not None:
+            bashrc_content = mgr.run_or_raise(f'cat -- {shlex.quote(bashrc_file)}', sudo=True).stdout
             if bashrc_content and 'prompt_command' not in bashrc_content:
-                # Need to use an explicit join with newlines for append
-                mgr.append(bashrc_file, '\n'.join(prompt_script), sudo=True)
-                changed = True
+                bashrc_content = mgr.append_text(bashrc_content, '\n'.join(prompt_script))
+            changed |= mgr.write_managed_file(bashrc_file, bashrc_content, owner=targetUser)
 
         return changed
 
@@ -321,12 +313,13 @@ fi
         print("Setting up Read-Only filesystem pre-requisites...")
 
         try:
+            targetUser = mgr.resolve_user(configs.get('user'))
             changed |= self._setup_swap(mgr)
             changed |= self._setup_packages(mgr)
-            changed |= self._setup_symlinks(mgr)
+            changed |= self._setup_symlinks(mgr, targetUser)
             changed |= self._setup_fstab(mgr)
-            changed |= self._add_bash_commands(mgr)
-            changed |= self._setup_prompt(mgr)
+            changed |= self._add_bash_commands(mgr, targetUser)
+            changed |= self._setup_prompt(mgr, targetUser)
             changed |= self._install_first_boot_service(mgr)
         except Exception as e:
             errors.append(f"Failed configuring read-only pre-requisites: {str(e)}")

@@ -1,13 +1,15 @@
 #!/bin/bash
 
+SCRIPTS_DIR={{SCRIPTS_DIR}}
+
 # Execute the dimmer script in the background if it is installed and executable
-DIMMER_SCRIPT="/home/pi/bin/scripts/startdimmer.sh"
+DIMMER_SCRIPT="$SCRIPTS_DIR/startdimmer.sh"
 if [[ -x "$DIMMER_SCRIPT" ]]; then
     "$DIMMER_SCRIPT" &
 fi
 
 # Launch Chromium, replacing the bash process
-exec /usr/bin/chromium-browser file:///home/pi/bin/scripts/loading.html \
+exec /usr/bin/chromium-browser "file://$SCRIPTS_DIR/loading.html" \
     --kiosk \
     --start-fullscreen \
     --no-sandbox \

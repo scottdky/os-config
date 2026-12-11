@@ -15,7 +15,11 @@ List the files under `custom_files.files`, then select `custom_files: [files]` i
 an orchestration. Settings alone do not execute the operation.
 
 ```yaml
+target:
+  user: pi  # Account on the target; no UID/GID needs to be configured.
+
 custom_files:
+  # user: another_user  # Optional override; an individual file can override it too.
   files:
     # Example 1: Basic Inline Content (Usually configs/INI)
     - target: /etc/my-custom-config.conf
@@ -33,13 +37,19 @@ custom_files:
       mode: "0755"
 
     # Example 3: Append shell setup, preserving the existing .bashrc.
-    - target: /home/pi/.bashrc
+    - target: "~/.bashrc"
       action: append
       content: |
         alias ll='ls -alF'
         if [ -r /usr/share/doc/cdargs/examples/cdargs-bash.sh ]; then
           . /usr/share/doc/cdargs/examples/cdargs-bash.sh
         fi
+      mode: "0644"
+
+    # A root-owned file inside the selected account's home.
+    - target: "~/.config/site/managed.conf"
+      owner: root
+      content: "managed=true\n"
       mode: "0644"
 
     # Example 4: Full systemd automatic bootstrap
@@ -63,8 +73,17 @@ orchestrations:
 ```
 
 ### Supported Keys:
-- `target`: (Required String) The absolute destination path on the target, whether
-  it is an image, an SD card, a local Pi, or a Pi reached over SSH.
+- `target`: (Required String) An absolute destination path or a `~/` path in the
+  selected account's home on the target. `~otheruser` and `..` are not supported.
+- `user`: (Optional String) Account used to expand `~/` and determine default
+  ownership within that home. Overrides `custom_files.user`, which overrides
+  `target.user`. Missing settings inherit; explicit `null` selects automatic
+  account discovery. An `owner` override does not change this account or path.
+- `owner`: (Optional String) Target username to own this file. When supplied,
+  its primary group is also used unless `group` overrides it. With no override,
+  files inside the selected account's home belong to that account. Other existing
+  files preserve their owner/group; new files default to root ownership.
+- `group`: (Optional String) Target group name overriding the default group.
 - `action`: (Optional String) `replace` (default) overwrites the file when its
   contents differ. `append` adds the supplied text as a complete block, unless
   that exact block is already present. Both actions support `content` and `local_source`.
@@ -75,8 +94,8 @@ orchestrations:
 - `mode`: (Optional String) File permissions in quoted octal form, such as `"0644"`
   for a readable configuration file or `"0755"` for an executable script. Quote
   the value so YAML does not interpret it as a number. Permissions are checked
-  even when content has not changed. Without `mode`, copying determines permissions;
-  newly written inline files can be readable only by root on local/image targets.
+  even when content has not changed. Without `mode`, existing permissions are
+  preserved and new files use `0644`, whether copied or supplied as inline text.
 - `executable`: (Optional Bool) Add execute permission. With `mode`, add execute
   permission for owner, group, and others to the specified mode.
 - `enable_service`: (Optional Bool) When `target` ends with `.service`, ask the
@@ -92,16 +111,25 @@ newline when needed to keep the block on separate lines. Repeating the same
 configuration does not append the same block again. Editing the configured block
 appends the new version; it does not remove or update an older version.
 
-The operation uses the shared manager's `append()` helper. For a single line,
-that helper also uncomments an existing matching line. Multiline blocks are
+The operation shares the text-building logic used by the manager's `append()`
+helper. For a single line, it also uncomments an existing matching line. Multiline blocks are
 checked intact; their individual lines are never uncommented or omitted.
 
-There is no merge, directory-tree copy, or configurable ownership option.
-The content comparison assumes text files, so binary-file updates are not
-currently supported reliably. On local/SSH targets, create destination parent
-directories beforehand or choose a directory that already exists.
+There is no merge or directory-tree copy. Source files must be UTF-8 text;
+binary files are not supported.
 
-Permission checks use the target's `stat` and `chmod` commands through its manager.
+Ownership and permissions are checked even when content is unchanged. Parent
+directories are created as needed. New directories within the selected home
+belong to that account, even for a root-owned file inside it. New ancestors outside
+that home belong to root. Existing parent directories retain their metadata.
+
+Account lookup uses the target's `getent`, never the installer's user database.
+With no configured user, live targets use their login account; `~/` on an image
+prompts for an account. Absolute image paths without a configured user do not
+trigger an account prompt and follow the preserve-existing/root-for-new rule.
+Use `~/`, configure `user`, or set `owner` explicitly for user files in an image.
+
+Metadata checks use the target's `stat`, `chown`, and `chmod` through its manager.
 On images, these use the existing chroot/QEMU setup; no additional runtime mounts,
 network access, or running services are needed.
 

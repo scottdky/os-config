@@ -138,9 +138,7 @@ def test_readonly_stops_when_swap_configuration_is_not_saved(mock_manager, monke
     with patch.object(op, '_setup_packages') as packages:
         record = op.apply(mock_manager, {})
 
-    assert record.errors == [
-        'Failed configuring read-only pre-requisites: Could not save the rpi-swap disable configuration.'
-    ]
+    assert record.errors and '99-os-config-readonly.conf' in record.errors[0]
     packages.assert_not_called()
 
 

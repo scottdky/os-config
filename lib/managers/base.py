@@ -8,10 +8,29 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 from types import TracebackType
 from typing import Any
 
+from .util import get_single_selection
+
 DEFAULT_MOUNT_PATH = '/tmp/os_image'
+
+@dataclass(frozen=True)
+class TargetUser:
+    """An account resolved on the target, never on the installer computer."""
+    name: str
+    uid: int
+    gid: int
+    home: PurePosixPath
+
+
+@dataclass(frozen=True)
+class FileMetadata:
+    """Numeric ownership and permission bits read from a target path."""
+    uid: int
+    gid: int
+    mode: int
 
 @dataclass
 class CommandResult:
@@ -68,6 +87,207 @@ class BaseManager:
         self.allowInteractiveSudo = allowInteractiveSudo
         self._operationLogs: list[Any] = []
         self._backed_up_files: set[str] = set()
+        self._selectedImageUser: str | None = None
+
+    def resolve_user(self, userName: str | None = None) -> TargetUser:
+        """Read an account's IDs and home from the target at execution time.
+
+        Args:
+            userName: Explicit target account. None uses the login account on
+                live targets, or prompts for an account on an offline image.
+
+        Returns:
+            TargetUser: Fresh account information, including its primary GID.
+        """
+        if userName is None:
+            if self.is_os_image():
+                if self._selectedImageUser is not None:
+                    probe = self.run(f'getent passwd {shlex.quote(self._selectedImageUser)}')
+                    if probe.returnCode == 0:
+                        return self._parse_user(probe.stdout.strip())
+                    self._selectedImageUser = None
+                if self._selectedImageUser is None:
+                    records = self.run_or_raise('getent passwd').stdout.splitlines()
+                    users = [self._parse_user(record) for record in records]
+                    names = [user.name for user in users if 1000 <= user.uid < 65534]
+                    if not names:
+                        raise ValueError('No ordinary target accounts found; create an account or set target.user.')
+                    selected = get_single_selection(names, 'Select the target account for home-directory setup:')
+                    if selected is None:
+                        raise ValueError('No target account selected.')
+                    self._selectedImageUser = names[selected]
+                userName = self._selectedImageUser
+            else:
+                userName = self.run_or_raise('id -un').stdout.strip()
+        self._validate_account_name(userName)
+        result = self.run_or_raise(f'getent passwd {shlex.quote(userName)}',
+                                   errorPrefix=f'Could not find target user {userName}')
+        return self._parse_user(result.stdout.strip())
+
+    @staticmethod
+    def _validate_account_name(name: str) -> None:
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*\$?', name):
+            raise ValueError(f'Expected a target account/group name, got {name!r}.')
+
+    @staticmethod
+    def _parse_user(record: str) -> TargetUser:
+        fields = record.split(':')
+        if len(fields) != 7 or not fields[2].isdigit() or not fields[3].isdigit() or not fields[5].startswith('/'):
+            raise ValueError(f'Invalid target account record: {record!r}')
+        return TargetUser(fields[0], int(fields[2]), int(fields[3]), PurePosixPath(fields[5]))
+
+    def resolve_group(self, groupName: str) -> int:
+        """Look up a named group's numeric ID on the target."""
+        self._validate_account_name(groupName)
+        result = self.run_or_raise(f'getent group {shlex.quote(groupName)}',
+                                   errorPrefix=f'Could not find target group {groupName}')
+        fields = result.stdout.strip().split(':')
+        if len(fields) != 4 or not fields[2].isdigit():
+            raise ValueError(f'Invalid target group record for {groupName}.')
+        return int(fields[2])
+
+    def ensure_user_group(self, user: TargetUser, groupName: str) -> bool:
+        """Add a target account to a supplementary group only when needed."""
+        self._validate_account_name(groupName)
+        userName = shlex.quote(user.name)
+        groups = self.run_or_raise(f'id -Gn {userName}').stdout.split()
+        if groupName in groups:
+            return False
+        self.run_or_raise(f'usermod -aG {shlex.quote(groupName)} {userName}', sudo=True)
+        return True
+
+    @staticmethod
+    def target_path(path: str | PurePosixPath, user: TargetUser | None = None) -> PurePosixPath:
+        """Expand ~/ using the selected target account and require an absolute path."""
+        value = str(path)
+        if value == '~' or value.startswith('~/'):
+            if user is None:
+                raise ValueError('A target account is required to expand ~/ paths.')
+            value = str(user.home / value[2:].lstrip('/')) if value != '~' else str(user.home)
+        result = PurePosixPath(value)
+        if not result.is_absolute() or '..' in result.parts:
+            raise ValueError(f'Use an absolute target path or ~/ path without ..: {path!r}')
+        return result
+
+    def file_metadata(self, path: str | PurePosixPath) -> FileMetadata | None:
+        """Read target ownership and mode, or return None when the path is absent."""
+        path = str(self.target_path(path))
+        quotedPath = shlex.quote(path)
+        command = f"stat -Lc '%u %g %a' -- {quotedPath}"
+        result = self.run(command, sudo=True)
+        if result.returnCode != 0:
+            # Host/SFTP existence checks cannot see inside another UID's 0700
+            # home. Distinguish a missing target path from a failed stat there.
+            absent = self.run(f'test ! -e {quotedPath} && test ! -L {quotedPath}', sudo=True)
+            if absent.returnCode == 0:
+                return None
+            raise CommandExecutionError(command, True, result)
+        uid, gid, mode = result.stdout.split()
+        return FileMetadata(int(uid), int(gid), int(mode, 8))
+
+    @staticmethod
+    def _parse_mode(mode: str | None) -> int | None:
+        if mode is None:
+            return None
+        if not isinstance(mode, str) or not re.fullmatch(r'[0-7]{3,4}', mode):
+            raise ValueError('Use a quoted octal mode such as "0644".')
+        return int(mode, 8)
+
+    def _set_metadata(self, path: PurePosixPath, desired: FileMetadata) -> bool:
+        current = self.file_metadata(path)
+        if current is None:
+            raise FileNotFoundError(f'Target path was not created: {path}')
+        changed = False
+        quotedPath = shlex.quote(str(path))
+        if (current.uid, current.gid) != (desired.uid, desired.gid):
+            self.run_or_raise(f'chown {desired.uid}:{desired.gid} -- {quotedPath}', sudo=True)
+            changed = True
+            # chown can clear setuid/setgid; restore the requested mode afterwards.
+            current = self.file_metadata(path)
+        if current is None or current.mode != desired.mode:
+            self.run_or_raise(f'chmod {desired.mode:o} -- {quotedPath}', sudo=True)
+            changed = True
+        return changed
+
+    def ensure_directory(self, path: str | PurePosixPath, *, owner: TargetUser | None = None,
+                         mode: str | None = None, parentOwner: TargetUser | None = None) -> bool:
+        """Create directories and set metadata only on explicitly managed paths.
+
+        Args:
+            path: Absolute target directory.
+            owner: Owner of this directory; None preserves an existing owner.
+            mode: Optional quoted octal mode; new directories default to 0755.
+            parentOwner: Owner of newly created ancestors inside this account's
+                home. Ancestors outside that home are created as root.
+
+        Returns:
+            bool: Whether directories or their metadata changed.
+        """
+        path = self.target_path(path)
+        desiredMode = self._parse_mode(mode)
+        parentOwner = parentOwner or owner
+        previous = self.file_metadata(path)
+        if previous is not None:
+            self.run_or_raise(f'test -d {shlex.quote(str(path))}', sudo=True)
+            desired = FileMetadata(owner.uid if owner else previous.uid, owner.gid if owner else previous.gid,
+                                   desiredMode if desiredMode is not None else previous.mode)
+            return self._set_metadata(path, desired)
+        if path == path.parent:
+            raise FileNotFoundError('Target root directory is unavailable.')
+        self.ensure_directory(path.parent, parentOwner=parentOwner)
+        self.run_or_raise(f'mkdir -- {shlex.quote(str(path))}', sudo=True)
+        if owner is None and parentOwner and path.is_relative_to(parentOwner.home):
+            owner = parentOwner
+        self._set_metadata(path, FileMetadata(owner.uid if owner else 0, owner.gid if owner else 0,
+                                             desiredMode if desiredMode is not None else 0o755))
+        return True
+
+    def write_managed_file(self, path: str | PurePosixPath, content: str, *, owner: TargetUser | str | None = None,
+                           group: str | None = None, mode: str | None = None, executable: bool = False,
+                           append: bool = False, parentOwner: TargetUser | None = None) -> bool:
+        """Write text and ensure target ownership/mode, even when text is unchanged.
+
+        Args:
+            path: Absolute target file path.
+            content: Replacement text, or a complete block to append.
+            owner: Target account or name; None preserves ownership on existing
+                files and uses root for new files. An owner supplies its primary GID.
+            group: Optional target group name overriding the owner's primary GID.
+            mode: Quoted octal permissions; preserve existing mode or use 0644.
+            executable: Add all three execute bits to the selected mode.
+            append: Use the same complete-block rules as append().
+            parentOwner: Selected home account, independent of a file owner override.
+
+        Returns:
+            bool: Whether content, directories, ownership, or mode changed.
+        """
+        path = self.target_path(path)
+        desiredMode = self._parse_mode(mode)
+        if not isinstance(content, str):
+            raise ValueError('Managed file content must be text.')
+        if isinstance(owner, str):
+            owner = self.resolve_user(owner)
+        previous = self.file_metadata(path)
+        uid = owner.uid if owner else (previous.uid if previous else 0)
+        gid = self.resolve_group(group) if group is not None else (owner.gid if owner else (previous.gid if previous else 0))
+        if desiredMode is None:
+            desiredMode = previous.mode if previous else 0o644
+        desired = FileMetadata(uid, gid, desiredMode | (0o111 if executable else 0))
+        quotedPath = shlex.quote(str(path))
+        original = self.run_or_raise(f'cat -- {quotedPath}', sudo=True).stdout if previous else None
+        updated = self.append_text(original or '', content) if append else content
+        changed = self.ensure_directory(path.parent, parentOwner=parentOwner or owner)
+        if original != updated:
+            self.write_file(str(path), updated, sudo=True)
+            if self.run_or_raise(f'cat -- {quotedPath}', sudo=True).stdout != updated:
+                raise IOError(f'Could not verify written target file: {path}')
+            changed = True
+        changed |= self._set_metadata(path, desired)
+        return changed
+
+    def install_file(self, source: str | Path, path: str | PurePosixPath, **options: Any) -> bool:
+        """Install a local text file using write_managed_file's ownership options."""
+        return self.write_managed_file(path, Path(source).read_text(encoding='utf-8'), **options)
 
     def is_raspi_os(self) -> bool:
         """Check if the target is running Raspberry Pi OS.
@@ -343,7 +563,7 @@ class BaseManager:
         Returns:
             str: File content or empty string on error.
         """
-        commandResult = self.run(f'cat {remotePath}', sudo=sudo)
+        commandResult = self.run(f'cat {shlex.quote(remotePath)}', sudo=sudo)
         return commandResult.stdout if commandResult.returnCode == 0 else ''
 
     def write_file(self, remotePath: str, content: str, sudo: bool = False) -> None:
@@ -399,8 +619,17 @@ class BaseManager:
         Returns:
             bool: True if the file changed, False if no update was needed.
         """
-        blocks = [content] if isinstance(content, str) else content
         existing_content = self.read_file(remotePath, sudo=sudo) if self.exists(remotePath) else ''
+        updated = self.append_text(existing_content, content)
+        if updated == existing_content:
+            return False
+        self.write_file(remotePath, updated, sudo=sudo)
+        return True
+
+    @staticmethod
+    def append_text(existing_content: str, content: str | list[str]) -> str:
+        """Return text with complete blocks appended or matching single lines uncommented."""
+        blocks = [content] if isinstance(content, str) else content
         updated = existing_content
 
         for text in blocks:
@@ -422,10 +651,7 @@ class BaseManager:
 
             updated = separated + block
 
-        if updated == existing_content:
-            return False
-        self.write_file(remotePath, updated, sudo=sudo)
-        return True
+        return updated
 
     def sed(self, remotePath: str, before: str, after: str, useRegex: bool = False,
             limit: int = 0, backup: str = '.bak', sudo: bool = False) -> None:
@@ -654,4 +880,4 @@ class BaseManager:
         self.close()
 
 
-__all__ = ['DEFAULT_MOUNT_PATH', 'CommandResult', 'CommandExecutionError', 'BaseManager']
+__all__ = ['DEFAULT_MOUNT_PATH', 'TargetUser', 'FileMetadata', 'CommandResult', 'CommandExecutionError', 'BaseManager']

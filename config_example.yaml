@@ -5,11 +5,17 @@
 # Lists replace inherited lists, except packages.apt/pip, whose lists add packages.
 # Mappings merge with inherited settings. See core/packages.md for package rules.
 
+target:
+  # Existing account to configure. IDs and home are looked up on the target.
+  # null: SSH/local login account; offline images prompt when an account is needed.
+  # Set a name such as pi for unattended account selection.
+  user: null
+
 hostname:
   hostname: ""  # Prompt; Enter keeps the current hostname. Example: "workshop-pi".
   username: "pi"  # Used only by hostname.username; renames an existing account.
   password: ""  # Prompt securely; Enter keeps an existing password after initial user setup.
-  # Keep pi when using the current kiosk/serial/read-only operations, which use it.
+  # If renaming, set target.user to the final name for later account-dependent ops.
 
 region:
   timezone: "America/Chicago"  # Other examples: "Europe/London", "Etc/UTC".
@@ -58,37 +64,48 @@ custom_files:
   # Use content for inline text or local_source for a file on this computer.
   # Relative source paths start at the installer's working directory.
   # mode: "0644" for readable files, "0755" for executable scripts.
-  # Directory copying and file ownership settings are not supported.
+  # user: pi  # Optional override of target.user; also supported on each file entry.
+  # ~/ expands to that account's home and defaults to that account's ownership.
+  # owner/group override a file's ownership without changing ~/ expansion.
+  # New system files default to root; existing system files preserve ownership.
+  # Parent directories are created as needed; directory-tree copying is unsupported.
   files:
     # Add alias - this one will uncomment the existing one that is.
-    - target: /home/pi/.bashrc
+    - target: "~/.bashrc"
       action: append
       content: alias ll='ls -alF'
-      mode: "0644"  # Allow pi to read this file when it is created by root.
+      mode: "0644"
 
-    # Add screen configuration without replacing pi's existing .screenrc. Will create it if it does not exist.
-    # - target: /home/pi/.screenrc
+    # Add screen configuration without replacing the account's existing .screenrc.
+    # - target: "~/.screenrc"
     #   action: append
     #   content: |
     #     termcapinfo xterm* ti@:te@
     #     scrollback 10000
     #   mode: "0644"
 
-    # Add aliases without replacing pi's existing .bashrc.
-    # - target: /home/pi/.bash_aliascore
+    # Add aliases without replacing the account's existing .bashrc.
+    # - target: "~/.bash_aliascore"
     #   action: append
     #   local_source: /absolute/path/to/bash_aliases.txt
     #   mode: "0644"
-    # - target: /home/pi/.bashrc
+    # - target: "~/.bashrc"
     #   action: append
     #   content: |
     #     if [ -f ~/.bash_aliascore ]; then
     #         . ~/.bash_aliascore
     #     fi # endif .bash_aliascore
-    #   mode: "0644"  # Allow pi to read this file when it is created by root.
+    #   mode: "0644"
+
+    # A root-owned file in the selected user's home; ~/ still means that user's home.
+    # - target: "~/.config/site/managed.conf"
+    #   owner: root
+    #   group: root  # Optional; defaults to the explicit owner's primary group.
+    #   content: "managed=true\n"
+    #   mode: "0644"
 
     # Example script and service. Uncomment both after supplying the source file.
-    # The destination parent directory must exist on local/SSH targets.
+    # Destination parent directories are created on local, SSH, and image targets.
     # - target: /usr/local/bin/site-startup
     #   local_source: /absolute/path/to/site-startup.sh
     #   executable: true
@@ -122,6 +139,7 @@ hardware:
   udev: {}
 
 serialport:
+  # user: pi  # Optional override for hardware_uart's dialout group membership.
   # These settings are used only by the serial_ports recipe or manual selection.
   enable_uart: true
   bluetooth: false  # false disables Bluetooth; true moves it to the mini-UART.
@@ -147,10 +165,11 @@ kiosk:
   loading_style: "spinner"  # Choices: black, spinner, text.
   loading_text: "System Starting..."  # Used only with loading_style: text.
   # A local web application must be provisioned separately for the browser.
-  # screendimmer has no YAML settings; timings are currently fixed in its script.
+  # user: pi  # Optional override of target.user for kiosk and screendimmer.
+  # Screen-dimmer timings are currently fixed in its script.
 
 mount_usb: {}  # No settings; select the exact operation name "Mount USB Service".
-readonly: {}   # No settings; offline only. Apply after all other customization.
+readonly: {}   # Optional user override; offline only. Apply after other customization.
 
 partition:
   # Offline images/cards only. Holds automatic expansion until finalize_readonly

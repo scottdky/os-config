@@ -220,4 +220,6 @@ def test_ssh_manager_write_file(ssh_manager, monkeypatch):
 
     ssh_manager.sftp = type('obj', (), {'put': lambda self, s, d: None})()
     ssh_manager.write_file('/path', 'content', sudo=True)
-    assert any('mv /tmp/path /path' in cmd and sudo for cmd, sudo in calls)
+    move = next(shlex.split(cmd) for cmd, sudo in calls if cmd.startswith('mv ') and sudo)
+    assert move[:2] == ['mv', '--']
+    assert move[2].startswith('/tmp/os-config-') and move[3] == '/path'

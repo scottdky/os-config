@@ -146,7 +146,7 @@ def test_custom_files_append_missing_source_reports_error(mock_manager, tmp_path
         "files": [{"target": target, "action": "append", "local_source": str(tmp_path / "missing.txt")}]
     })
     assert not record.changed
-    assert "Could not append to '/etc/custom.conf'" in record.errors[0]
+    assert "Could not append '/etc/custom.conf'" in record.errors[0]
     assert "missing.txt" in record.errors[0]
     assert mock_manager.read_file(target) == "original\n"
 
@@ -171,8 +171,7 @@ def test_custom_files_executable_and_service(mock_manager):
     assert record.changed is True
 
     # Check that commands were run to chmod and systemd enable
-    chmod_run = any(cmd for cmd, _ in mock_manager.run_history if "chmod +x" in cmd and "/usr/local/bin/test_script" in cmd)
-    assert chmod_run
+    assert stat.S_IMODE(Path(mock_manager._resolve_path('/usr/local/bin/test_script')).stat().st_mode) == 0o755
 
     enable_run = any(cmd for cmd, _ in mock_manager.run_history if "systemctl enable" in cmd and "test_service" in cmd)
     assert enable_run
@@ -182,19 +181,6 @@ def test_custom_files_executable_and_service(mock_manager):
 @pytest.mark.parametrize("executable, expectedMode", [(False, 0o644), (True, 0o755)])
 @pytest.mark.parametrize("action", ["replace", "append"])
 def test_custom_files_mode_repairs_permissions(mock_manager, monkeypatch, tmp_path, useSource, executable, expectedMode, action):
-    originalRun = mock_manager.run
-
-    def run_with_local_permissions(command, sudo=False):
-        result = originalRun(command, sudo=sudo)
-        args = shlex.split(command)
-        if args[0] in ("stat", "chmod"):
-            # Exercise actual permissions only on the mock target's temporary files.
-            args[-1] = mock_manager._resolve_path(args[-1])
-            completed = subprocess.run(args, capture_output=True, text=True)
-            return CommandResult(completed.stdout, completed.stderr, completed.returncode)
-        return result
-
-    monkeypatch.setattr(mock_manager, "run", run_with_local_permissions)
     target = "/home/pi/custom aliases"
     content = "alias ll='ls -alF'\n"
     entry = {"target": target, "action": action, "mode": "0644", "executable": executable}
@@ -238,17 +224,16 @@ def test_custom_files_invalid_mode_preserves_existing_file(mock_manager, mode):
     assert mock_manager.read_file(target) == "keep this"
 
 
-@pytest.mark.parametrize("failedCommand", ["stat -c %a", "chmod 644"])
+@pytest.mark.parametrize("failedCommand", ["stat -Lc '%u %g %a' --", "chmod 644 --"])
 def test_custom_files_permission_failure_skips_service_enable(mock_manager, failedCommand):
     target = "/etc/systemd/system/site.service"
     content = "[Service]\nExecStart=/usr/bin/true\n"
     mock_manager.write_file(target, content)
-    mock_manager.mock_run_results[f"stat -c %a {target}"] = CommandResult("600\n", "", 0)
     mock_manager.mock_run_results[f"{failedCommand} {target}"] = CommandResult("", "Permission denied", 1)
     record = CustomFilesOperation().apply(mock_manager, {
         "files": [{"target": target, "content": content, "mode": "0644", "enable_service": True}]
     })
     assert not record.changed
-    assert "Could not set permissions" in record.errors[0]
+    assert "Could not replace" in record.errors[0]
     assert "Permission denied" in record.errors[0]
     assert not any("systemctl enable" in command for command, _ in mock_manager.run_history)

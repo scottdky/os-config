@@ -3,6 +3,7 @@
 import os
 import shlex
 import socket
+from uuid import uuid4
 
 import paramiko
 
@@ -78,9 +79,12 @@ class SSHManager(BaseManager):
     def put(self, localPath: str, remotePath: str, sudo: bool = False) -> None:
         """Upload file to remote host"""
         if sudo:
-            tempPath = f'/tmp/{os.path.basename(remotePath)}'
+            tempPath = f'/tmp/os-config-{uuid4().hex}'
             self.sftp.put(localPath, tempPath)
-            self.run(f'mv {tempPath} {remotePath}', sudo=True)
+            try:
+                self.run_or_raise(f'mv -- {shlex.quote(tempPath)} {shlex.quote(remotePath)}', sudo=True)
+            finally:
+                self.run(f'rm -f -- {shlex.quote(tempPath)}')
         else:
             self.sftp.put(localPath, remotePath)
         print(f"Uploaded {localPath} -> {remotePath}")

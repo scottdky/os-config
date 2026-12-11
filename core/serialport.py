@@ -19,6 +19,7 @@ class HardwareUart(OperationBase):
 
     MODULE_NAME = 'serialport'
     NAME = 'hardware_uart'
+    usesTargetUser = True
 
     REQUIRED_CONFIGS = {
         'enable_uart': {
@@ -69,15 +70,14 @@ class HardwareUart(OperationBase):
         changed = False
         configPath = mgr.get_boot_file_path('config.txt')
         prevState = self._get_current_state(mgr)
+        targetUser = mgr.resolve_user(configs.get('user')) if enableUart else None
 
         # Apply Pin state
         # In newer pi's, dtparam=uart0=on is the preferred method over enable_uart=1
         changed |= mgr.set_config_line(configPath, 'enable_uart=1', enable=enableUart, sudo=True)
 
-        userGroups = mgr.run('id pi')
-        if enableUart and userGroups.returnCode == 0 and 'dialout' not in userGroups.stdout:
-            mgr.run('usermod -aG dialout pi', sudo=True)
-            changed = True
+        if targetUser is not None:
+            changed |= mgr.ensure_user_group(targetUser, 'dialout')
 
         return OperationLogRecord(self.NAME, changed,
             previousState=f"Enabled={prevState}",

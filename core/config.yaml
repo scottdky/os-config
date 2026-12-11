@@ -3,6 +3,11 @@
 # See config_example.yaml for every core operation and its supported settings.
 # Settings do nothing until their operation is selected in a recipe or menu.
 
+target:
+  # Select an existing target account, not an installer-computer account.
+  # null uses the login account over SSH/local, or an account menu for images.
+  user: null
+
 hostname:
   hostname: ""  # Prompt for a hostname; Enter keeps the target's current name.
   password: ""  # Prompt securely; Enter keeps an existing password after initial user setup.

@@ -156,6 +156,62 @@ The account password prompt accepts Enter to keep the existing password. New
 passwords require confirmation. PiOS accounts still awaiting initial user setup
 require a new password before login is enabled.
 
+### Target accounts and file ownership
+
+Set `target.user` to an existing account on the target, for example:
+
+```yaml
+target:
+  user: pi
+
+kiosk:
+  user: display  # Optional override for kiosk and screen dimmer.
+
+custom_files:
+  files:
+    - target: "~/.config/example/settings.yaml"
+      content: "enabled: true\n"
+    - target: "~/.config/example/managed.yaml"
+      owner: root  # Still inside pi's home; this does not change ~/ to /root.
+      content: "managed: true\n"
+```
+
+Account-aware operations inherit this shared setting. Their section's `user`
+overrides it; custom-file entries can also supply their own `user`. Missing keys
+inherit, while explicit `null` chooses automatic account selection: the target's
+login account for SSH/local operation, or an account menu for an offline image.
+Image account selection is remembered for that manager session, but account IDs
+and the home directory are looked up again when needed.
+
+The manager obtains UID, primary GID, and home with `getent passwd` on the target.
+It does not use the desktop's account database or assume that UID equals GID.
+`target.user` does not create or rename an account. If a recipe renames a user,
+put that operation before account-dependent operations and configure the final
+name. Account lookup happens during execution, after earlier operations run.
+
+Kiosk, screen dimmer, read-only home/sudoers setup, serial UART group membership,
+and custom files use this account handling. Existing account-management settings
+under `hostname` retain their own meaning. Read-only setup updates an existing
+`/etc/sudoers.d/010_<username>-nopasswd`; it does not rewrite unrelated sudoers rules.
+
+For custom files, `owner` and `group` override ownership without changing the
+account used for `~/` expansion. An explicit owner supplies its primary group
+unless `group` overrides it. Files within the selected home default to that user;
+other existing files keep their ownership, and new system files default to root.
+New files default to mode `0644`; existing permissions are preserved unless
+`mode` is supplied. Use `mode: "0600"` for private files. Ownership and permissions
+are repaired even if content is already correct. See [custom files](core/custom_files.md)
+for parent-directory behavior and absolute image paths without a selected account.
+
+Account and metadata commands use the existing minimal chroot/QEMU setup. They
+need no additional `/proc`, `/sys`, or `/run` binds and no network access. The
+broader runtime mount profile is not needed for these file/account commands;
+package installation retains its existing network handling. Mock tests cover
+different target IDs, group overrides, nonstandard homes, repeat runs, and command
+routing into the image. Real-image validation should check numeric ownership
+after installation and kiosk startup after boot, including an account whose UID
+is not 1000.
+
 Select the `wifi` orchestration to configure wireless networking. For PiOS Trixie
 images and SD cards, it saves a NetworkManager connection, sets the Wi-Fi country,
 and enables the saved radio state. The Pi connects automatically when it boots;
@@ -458,7 +514,8 @@ returns one section. All three return independent copies.
 Direct `operation.execute(mgr)` and `operation.gather_config(mgr)` calls still
 work and load fresh YAML. Both accept `configSnapshot=snapshot` to reuse a load.
 `execute_with_config(mgr, values)` continues to execute explicitly supplied
-settings without loading YAML or prompting. The `load_config()` and
+settings without loading YAML. Account-aware operations may still prompt for an
+image account if no `user` was supplied. The `load_config()` and
 `resolve_config_values()` helpers also accept `configSnapshot`; there is no
 process-global cache.
 
@@ -483,6 +540,38 @@ For example, the partition operation uses
 `load_config('partition', configSnapshot=configSnapshot)` because its settings
 section differs from its operation module name. Most operations only need to
 implement `prompt_missing_values` and `apply`, and inherit snapshot handling.
+
+For a core or plugin operation that manages an account's files, set
+`usesTargetUser = True` on the operation class. The inherited `gather_config`
+then supplies `configs['user']` from the operation section or `target.user`.
+Resolve the account in `apply`, not in the constructor or configuration gathering:
+
+```python
+def apply(self, mgr, configs):
+    targetUser = mgr.resolve_user(configs.get('user'))
+    changed = mgr.ensure_directory(targetUser.home / 'bin', owner=targetUser, mode='0755')
+    changed |= mgr.install_file(
+        sourceScript, targetUser.home / 'bin' / 'example', owner=targetUser, mode='0755',
+    )
+    return changed
+```
+
+`TargetUser` contains `name`, `uid`, `gid`, and `home` (a `PurePosixPath`). Both
+`install_file(source, path, ...)` and `write_managed_file(path, content, ...)`
+return whether anything changed and check metadata even when text matches.
+They support `owner` (a target username or `TargetUser`), `group` (a target group
+name), `mode`, `executable`, and `append`. Sources must be UTF-8 text. Resolve
+`~/` with `mgr.target_path(path, targetUser)` before calling these helpers.
+
+For a root-owned file inside a user's home, pass `owner='root'` and
+`parentOwner=targetUser`; newly created home subdirectories still belong to the
+user. `ensure_directory` changes metadata on the directory explicitly requested,
+but preserves existing ancestor directories and never recursively changes their
+contents. `mgr.ensure_user_group(targetUser, 'video')` adds a supplementary group
+only if missing. These helpers work through the selected manager on local, SSH,
+image, and SD-card targets. The older low-level `put`, `write_file`, and `append`
+methods retain their existing transfer behavior; use the managed helpers when
+ownership must be controlled.
 
 ### Orchestration YAML Shapes
 

@@ -10,11 +10,14 @@ def test_kiosk_operation(mock_manager):
 
     # Read real local resources existence
     base_path = Path('core/resources')
-    kiosk_service_data = (base_path / 'kiosk.service').read_text(encoding='utf-8')
+    kiosk_service_data = ((base_path / 'kiosk.service').read_text(encoding='utf-8')
+                          .replace('{{USER}}', 'pi').replace('{{UID}}', '1000')
+                          .replace('{{STARTKIOSK}}', '/home/pi/bin/scripts/startkiosk.sh'))
     loading_spinner_data = (base_path / 'loading_spinner.html').read_text(encoding='utf-8')
     loading_black_data = (base_path / 'loading_black.html').read_text(encoding='utf-8')
     loading_text_data = (base_path / 'loading_text.html').read_text(encoding='utf-8').replace('{{LOADING_TEXT}}', 'System Online!')
-    startkiosk_data = (base_path / 'startkiosk.sh').read_text(encoding='utf-8')
+    startkiosk_data = ((base_path / 'startkiosk.sh').read_text(encoding='utf-8')
+                       .replace('{{SCRIPTS_DIR}}', '/home/pi/bin/scripts'))
 
     # Ensure pkg installs pretend to succeed
     original_run = mock_manager.run
@@ -55,17 +58,12 @@ def test_kiosk_operation(mock_manager):
             if 'xserver-xorg' in command or 'xinit' in command:
                 return CommandResult("", "", 0) # Not installed
             return CommandResult("install ok installed", "", 0)
-        if command.startswith("cat "):
-            filepath = command[4:].strip()
-            if mock_manager.exists(filepath):
-                with open(mock_manager._resolve_path(filepath), 'r') as f:
-                    return CommandResult(f.read(), "", 0)
-            return CommandResult("", "File not found", 1)
-        return CommandResult("", "", 0)
+        return original_run(command, sudo)
     mock_manager.run = mock_run_installed
 
     record2 = op.apply(mock_manager, {'loading_style': 'black'})
     assert record2.changed is False
+    assert not record2.errors
 
 def test_kiosk_prompting(mock_manager, monkeypatch):
     op = KioskOperation()
@@ -110,19 +108,9 @@ def test_screen_dimmer_operation(mock_manager):
     def mock_run_installed(command, sudo=False):
         if command.startswith("dpkg-query -W -f='${Status}'"):
             return CommandResult("install ok installed", "", 0)
-        if command.startswith("cat "):
-            filepath = command[4:].strip()
-            if mock_manager.exists(filepath):
-                with open(mock_manager._resolve_path(filepath), 'r') as f:
-                    return CommandResult(f.read(), "", 0)
-            return CommandResult("", "File not found", 1)
-        # Assuming usermod succeeds but to prevent 'changed=True' constantly,
-        # mock usermod to fail or handle we expect usermod in script to just run.
-        # Actually usermod returns changed=True every time right now.
-        if "usermod" in command:
-             return CommandResult("", "", 1) # Force it not to trigger changed just for idempotency test
-        return CommandResult("", "", 0)
+        return original_run(command, sudo)
 
     mock_manager.run = mock_run_installed
     record2 = op.apply(mock_manager, {})
     assert record2.changed is False
+    assert not record2.errors

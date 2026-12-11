@@ -6,13 +6,14 @@ Cage and Chromium. It sets up the required packages and configures the kiosk
 startup service. The mouse cursor remains visible.
 """
 import sys
+import shlex
 from pathlib import Path
 from typing import Any
 
 # Ensure project root is in sys.path
 sys.path.append(str(Path(__file__).resolve().parents[1])) # PROJECT_ROOT
 
-from lib.managers import BaseManager
+from lib.managers import BaseManager, TargetUser
 from lib.operations import OperationBase, OperationLogRecord, OperationPipeline
 
 
@@ -20,6 +21,7 @@ class KioskOperation(OperationBase):
     """Operation class for setting up Wayland kiosk mode."""
 
     KIOSK = 'kiosk'
+    usesTargetUser = True
     REQUIRED_CONFIGS = {
         'loading_style': {
             'type': 'str',
@@ -79,14 +81,14 @@ class KioskOperation(OperationBase):
 
         return changed
 
-    def _setup_services(self, mgr: BaseManager, configs: dict[str, Any]) -> bool:
+    def _setup_services(self, mgr: BaseManager, configs: dict[str, Any], targetUser: TargetUser | None = None) -> bool:
         """Sets up the kiosk display and loading page."""
         changed = False
 
-        # Create scripts directory for pi user
-        target_scripts_dir = "/home/pi/bin/scripts"
-        mgr.run(f"mkdir -p {target_scripts_dir}", sudo=True)
-        mgr.run("chown -R pi:pi /home/pi/bin", sudo=True)
+        targetUser = targetUser or mgr.resolve_user(configs.get('user'))
+        target_scripts_dir = targetUser.home / 'bin' / 'scripts'
+        changed |= mgr.ensure_directory(targetUser.home / 'bin', owner=targetUser, mode='0755')
+        changed |= mgr.ensure_directory(target_scripts_dir, owner=targetUser, mode='0755')
 
         # Paths
         base_path = Path(__file__).resolve().parent
@@ -97,13 +99,9 @@ class KioskOperation(OperationBase):
         startkiosk_script_tgt = f'{target_scripts_dir}/startkiosk.sh'
 
         # Kiosk Script provision
-        kiosk_script_local = startkiosk_script_src.read_text(encoding='utf-8')
-        kiosk_script_remote = mgr.read_file(startkiosk_script_tgt, sudo=True)
-        if kiosk_script_local != kiosk_script_remote:
-            mgr.put(str(startkiosk_script_src), startkiosk_script_tgt, sudo=True)
-            mgr.run(f'chmod +x {startkiosk_script_tgt}', sudo=True)
-            mgr.run(f'chown pi:pi {startkiosk_script_tgt}', sudo=True)
-            changed = True
+        kiosk_script_local = startkiosk_script_src.read_text(encoding='utf-8').replace(
+            '{{SCRIPTS_DIR}}', shlex.quote(str(target_scripts_dir)))
+        changed |= mgr.write_managed_file(startkiosk_script_tgt, kiosk_script_local, owner=targetUser, mode='0755')
 
         # Loading HTML
         style = configs.get('loading_style', 'spinner')
@@ -114,19 +112,18 @@ class KioskOperation(OperationBase):
             html_content = html_content.replace('{{LOADING_TEXT}}', loading_text)
 
         target_html = f'{target_scripts_dir}/loading.html'
-        html_remote = mgr.read_file(target_html, sudo=True)
-        if html_content != html_remote:
-            mgr.write_file(target_html, html_content, sudo=True)
-            mgr.run(f'chown pi:pi {target_html}', sudo=True)
-            changed = True
+        changed |= mgr.write_managed_file(target_html, html_content, owner=targetUser, mode='0644')
 
         # Kiosk Service
         kiosk_content_local = kiosk_service_src.read_text(encoding='utf-8')
-        kiosk_content_remote = mgr.read_file(kiosk_service_tgt, sudo=True)
-
-        if kiosk_content_local != kiosk_content_remote:
-            mgr.put(str(kiosk_service_src), kiosk_service_tgt, sudo=True)
-            mgr.systemd_enable('kiosk.service', servicePath=kiosk_service_tgt, sudo=True)
+        # A quoted systemd argument also needs literal percent signs escaped.
+        serviceScript = startkiosk_script_tgt.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%')
+        kiosk_content_local = (kiosk_content_local.replace('{{USER}}', targetUser.name)
+                               .replace('{{UID}}', str(targetUser.uid)).replace('{{STARTKIOSK}}', serviceScript))
+        changed |= mgr.write_managed_file(kiosk_service_tgt, kiosk_content_local, owner='root', mode='0644')
+        if not mgr.systemd_is_enabled('kiosk.service', sudo=True):
+            if not mgr.systemd_enable('kiosk.service', servicePath=kiosk_service_tgt, sudo=True):
+                raise RuntimeError('Could not enable kiosk.service.')
             changed = True
 
         return changed
@@ -147,8 +144,9 @@ class KioskOperation(OperationBase):
         print("Setting up Wayland Kiosk environment...")
 
         try:
+            targetUser = mgr.resolve_user(configs.get('user'))
             changed |= self._install_packages(mgr)
-            changed |= self._setup_services(mgr, configs)
+            changed |= self._setup_services(mgr, configs, targetUser)
         except Exception as e:
             errors.append(f"Failed configuring Kiosk: {str(e)}")
 
@@ -164,6 +162,7 @@ class ScreenDimmerOperation(OperationBase):
     """Operation class for installing and staging the Wayland screen dimmer."""
 
     SCREEN_DIMMER = 'screendimmer'
+    usesTargetUser = True
     REQUIRED_CONFIGS = {}
 
     def __init__(self) -> None:
@@ -196,31 +195,24 @@ class ScreenDimmerOperation(OperationBase):
         print("Setting up Screen Dimmer environment...")
 
         try:
+            targetUser = mgr.resolve_user(configs.get('user'))
             # Install necessary packages for Wayland idle/backlight management
             for pkg in ['swayidle', 'brightnessctl']:
                 changed |= mgr.install_pkg(pkg)
 
-            # Ensure 'pi' user has permissions to modify backlight via brightnessctl
+            # Ensure the selected user can modify backlight via brightnessctl.
             # (which uses systemd/udev rules that allow users in 'video' group to change it natively)
-            if mgr.run('sudo usermod -aG video pi').returnCode == 0:
-                changed = True
+            changed |= mgr.ensure_user_group(targetUser, 'video')
 
             # Stage the dimmer script
-            targetScriptsDir = "/home/pi/bin/scripts"
+            targetScriptsDir = targetUser.home / 'bin' / 'scripts'
             targetScript = f"{targetScriptsDir}/startdimmer.sh"
 
-            mgr.run(f"mkdir -p {targetScriptsDir}", sudo=True)
-            mgr.run("chown -R pi:pi /home/pi/bin", sudo=True)
+            changed |= mgr.ensure_directory(targetUser.home / 'bin', owner=targetUser, mode='0755')
+            changed |= mgr.ensure_directory(targetScriptsDir, owner=targetUser, mode='0755')
 
             srcScript = Path(__file__).resolve().parent / 'resources' / 'startdimmer.sh'
-            script_local = srcScript.read_text(encoding='utf-8')
-            script_remote = mgr.read_file(targetScript, sudo=True)
-
-            if script_local != script_remote:
-                mgr.put(str(srcScript), targetScript, sudo=True)
-                mgr.run(f"chmod +x {targetScript}", sudo=True)
-                mgr.run(f"chown pi:pi {targetScript}", sudo=True)
-                changed = True
+            changed |= mgr.install_file(srcScript, targetScript, owner=targetUser, mode='0755')
 
         except Exception as e:
             errors.append(f"Failed configuring screen dimmer: {str(e)}")

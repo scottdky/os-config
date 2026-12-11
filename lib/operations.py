@@ -94,6 +94,8 @@ class OperationBase(ABC):
 
     # Generic package operations receive the run's resolved package plan.
     packageKind: PackageKind | None = None
+    # Account-aware operations inherit target.user but resolve IDs only in apply().
+    usesTargetUser: bool = False
 
     def __init__(self, moduleName: str, name: str, requiredConfigs: dict[str, dict[str, object]]) -> None:
         self.moduleName = moduleName
@@ -125,6 +127,8 @@ class OperationBase(ABC):
         Returns:
             dict[str, Any]: Resolved config values for this operation.
         """
+        if self.usesTargetUser and configSnapshot is None:
+            configSnapshot = load_config_snapshot()
         if self.packageKind is not None:
             if packagePlan is None:
                 if configSnapshot is None:
@@ -137,6 +141,8 @@ class OperationBase(ABC):
                 self.moduleName, self.requiredConfigs, configSnapshot=configSnapshot,
             )
         allConfigs: dict[str, Any] = dict(allConfigsRaw)
+        if self.usesTargetUser and configSnapshot is not None:
+            allConfigs.setdefault('user', configSnapshot.get_section('target').get('user'))
         missingKeys = list(missingKeysRaw)
 
         if missingKeys:

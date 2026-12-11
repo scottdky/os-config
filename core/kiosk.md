@@ -14,11 +14,20 @@ You can configure the style of the `loading.html` page using the `kiosk` propert
 
 ```yaml
 kiosk:
+  # user: pi  # Optional override of target.user.
   loading_style: "spinner" # Options: black, spinner, text
   loading_text: "System Starting..." # Only used if loading_style is 'text'
 ```
 
 If these keys are missing, the interactive installer will prompt you to select your preferred loading style.
+
+Kiosk and screen dimmer inherit `target.user`. Set it to an existing account name,
+or leave it null to select an account from the image. The operation reads that
+account's UID, primary GID, and home directory from the image. Scripts and the
+loading page are installed under its `~/bin/scripts`; the system service remains
+root-owned. The rendered service uses the selected username and `/run/user/<UID>`,
+and the startup script uses the selected home. No desktop UID is copied into the image.
+Screen dimmer adds the same account to `video` only when membership is missing.
 
 ## Implementing the Webserver Plugin
 
@@ -30,8 +39,8 @@ Your plugin should create and install its own unique systemd unit (e.g., `my-web
 
 ### 2. Execution Context & Constraints
 
-- **User Context**: It is recommended that your custom service executes securely as the user `pi`, **not** `root`. This prevents runtime file permission issues and safely allows the script to use `pi`'s local environment or SSH keys.
-- **Port 80 Constraint**: By default, the Kiosk UI redirects to `http://localhost:80`. Because the webserver runs as an unprivileged user (`pi`), it cannot bind natively to port `80`. You must handle this in your plugin by implementing one of the following strategies:
+- **User Context**: Configure the webserver service to run as its intended target account and install its files with that account's ownership. The shared manager helpers resolve account details on the target.
+- **Port 80 Constraint**: By default, the Kiosk UI redirects to `http://localhost:80`. An unprivileged webserver account needs a way to serve that port. Options include:
   1. **Nginx Reverse Proxy**: Install `nginx` to listen on port 80 and forward requests to your webserver's unprivileged port (e.g., `8080`).
   2. **Port Forwarding**: Add an `iptables` rule to route port `80` traffic to port `8080`.
   3. **Capability Binding**: Use `setcap 'cap_net_bind_service=+ep'` on the webserver binary (like node or python) so it can bind port 80 natively.
