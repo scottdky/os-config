@@ -1,4 +1,4 @@
-"""Migration tests for the optional, locally developed bash_util plugin."""
+"""Examples shipped with the optional bash_util configuration bundle."""
 
 from pathlib import Path
 import subprocess
@@ -11,20 +11,23 @@ from lib.config import ConfigSnapshot, ConfigSource
 from lib.orchestration import build_operation_registry, parse_orchestrations_from_config, resolve_operations
 from lib.operations import run_operations_with_manager
 from lib.package_config import resolve_package_plan
+from core.custom_files import CustomFilesOperation
 
-bashUtil = pytest.importorskip('plugins.bash_util.bash_util', reason='Optional bash_util plugin is not installed')
+BUNDLE_PATH = Path(__file__).resolve().parents[2] / 'plugins/bash_util'
 
 
 @pytest.fixture
 def plugin_source():
-    path = bashUtil.BASE_PATH / 'config.yaml'
+    path = BUNDLE_PATH / 'resources/config.yaml'
+    if not path.exists():
+        pytest.skip('Optional bash_util configuration bundle is not installed')
     return ConfigSource(str(path), 'plugin', yaml.safe_load(path.read_text()), 'bash_util')
 
 
 def test_configured_plugin_discovery_and_root_added_operation(plugin_source, mock_manager, monkeypatch):
     snapshot = ConfigSnapshot([plugin_source, ConfigSource('<root>', 'root', {
         'target': {'user': 'pi'},
-        'bash_util': {'operations': {'my_shortcuts': [
+        'bash_util': {'file_operations': {'my_shortcuts': [
             {'target': '~/.bashrc', 'action': 'block', 'block_id': 'site.shortcuts',
              'content': "alias gst='git status'\n"},
         ]}},
@@ -33,7 +36,7 @@ def test_configured_plugin_discovery_and_root_added_operation(plugin_source, moc
     # Discovery must not reread YAML or resolve target accounts.
     monkeypatch.setattr('lib.orchestration.load_config_snapshot', Mock(side_effect=AssertionError('reload')))
     registry = build_operation_registry(snapshot)
-    assert set(registry['bash_util']) == set(snapshot.get_section('bash_util')['operations'])
+    assert set(registry['bash_util']) == set(snapshot.get_section('bash_util')['file_operations'])
     recipes = parse_orchestrations_from_config(snapshot.as_dict())
     operations = resolve_operations(recipes['update_shortcuts'], registry)
     report = run_operations_with_manager(mock_manager, operations, 'update_shortcuts', configSnapshot=snapshot)
@@ -42,7 +45,10 @@ def test_configured_plugin_discovery_and_root_added_operation(plugin_source, moc
     assert not mock_manager.exists('/home/pi/.screenrc')
     assert not mock_manager.exists('/home/pi/.bash_aliascore')
     # Configured instances still identify their package-contributing plugin.
-    assert type(operations[0]).__module__.startswith('plugins.bash_util.')
+    assert type(operations[0]) is CustomFilesOperation
+    assert operations[0].pluginName == 'bash_util'
+    assert not (BUNDLE_PATH / 'bash_util.py').exists()
+    assert not (BUNDLE_PATH / '__init__.py').exists()
 
 
 def test_shipped_recipes_are_repeatable_and_updates_do_not_install_packages(plugin_source, mock_manager):
@@ -73,16 +79,16 @@ def test_shipped_recipes_are_repeatable_and_updates_do_not_install_packages(plug
 
 def test_root_override_sources_are_plugin_relative_and_bookmarks_update(plugin_source, mock_manager,
                                                                       tmp_path, monkeypatch):
-    pluginDir = tmp_path / 'plugin'
-    pluginDir.mkdir()
+    pluginDir = tmp_path / 'plugins/bash_util'
+    pluginDir.mkdir(parents=True)
     (pluginDir / 'bookmarks.txt').write_text('first bookmarks\n')
-    monkeypatch.setattr(bashUtil, 'BASE_PATH', pluginDir)
     cwd = tmp_path / 'elsewhere'
     cwd.mkdir()
     (cwd / 'bookmarks.txt').write_text('wrong source\n')
     monkeypatch.chdir(cwd)
-    snapshot = ConfigSnapshot([plugin_source, ConfigSource('<root>', 'root', {
-        'bash_util': {'user': 'pi', 'operations': {'reload_cdargs': [
+    localSource = ConfigSource(str(pluginDir / 'resources/config.yaml'), 'plugin', plugin_source.values, 'bash_util')
+    snapshot = ConfigSnapshot([localSource, ConfigSource('<root>', 'root', {
+        'bash_util': {'user': 'pi', 'file_operations': {'reload_cdargs': [
             {'target': '~/.cdargs', 'local_source': 'bookmarks.txt', 'mode': '0600'},
         ]}},
     })])
@@ -101,7 +107,7 @@ def test_per_file_user_owner_and_group_override_on_image(plugin_source, mock_man
     mock_manager.accounts['other'] = 'other:x:3100:3200:Other:/srv/other:/bin/bash'
     snapshot = ConfigSnapshot([plugin_source, ConfigSource('<root>', 'root', {
         'target': {'user': 'pi'},
-        'bash_util': {'operations': {'mixed_files': [
+        'bash_util': {'file_operations': {'mixed_files': [
             {'target': '~/first', 'content': 'user file'},
             {'target': '~/private/admin.conf', 'owner': 'root', 'group': 'staff', 'content': 'root file'},
             {'target': '~/second', 'user': 'other', 'content': 'other user file'},
@@ -114,10 +120,3 @@ def test_per_file_user_owner_and_group_override_on_image(plugin_source, mock_man
     assert mock_manager.fileOwners['/srv/pi/private/admin.conf'] == (0, 50)
     assert mock_manager.fileOwners['/srv/pi/private'] == (2100, 2200)
     assert mock_manager.fileOwners['/srv/other/second'] == (3100, 3200)
-
-
-@pytest.mark.parametrize('operations', [[], None, {'bad': {}}, {'bad': None}, {'': []}, {1: []}])
-def test_invalid_operation_definitions_rejected(operations):
-    snapshot = ConfigSnapshot([ConfigSource('<root>', 'root', {'bash_util': {'operations': operations}})])
-    with pytest.raises(ValueError, match='bash_util'):
-        bashUtil.get_operations(snapshot)

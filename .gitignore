@@ -58,4 +58,6 @@ raspios.img
 raspi-config
 plugins/
 config.yaml
+os-config.code-workspace
+
 

@@ -9,6 +9,77 @@ in this repository's resources. There is no separate concept of a "core file" in
 this operation. It does not create Python environments or install packages; use
 the package operations for package installation.
 
+## Named file operations
+
+For separate, selectable file lists, put them under `<section>.file_operations`.
+Core creates an operation for each name. A bundle can consist entirely of
+configuration and resources: it does not need a Python file or `__init__.py`.
+
+For example, `site_tools` is a fictional bundle supplying a site configuration
+file and shell shortcuts. It could have this layout:
+
+```text
+plugins/site_tools/
+  resources/
+    config.yaml
+    site.conf
+```
+
+Its `resources/config.yaml` could contain:
+
+```yaml
+packages:
+  apt: [screen]
+
+site_tools:
+  # user: pi  # Otherwise inherit target.user or discover the target account.
+  file_operations:
+    settings:
+      - target: "~/.config/site.conf"
+        local_source: resources/site.conf
+        mode: "0644"
+    shortcuts:
+      - target: "~/.bashrc"
+        action: block
+        block_id: site.shortcuts
+        content: |
+          alias gst='git status'
+
+orchestrations:
+  install_site_tools:
+    packages: [apt]
+    site_tools: [settings, shortcuts]
+  update_shortcuts:
+    site_tools: [shortcuts]
+```
+
+The `update_shortcuts` recipe processes only that file list. It does not run
+`settings`, `custom_files.files`, or package installation. Selecting a bundle's
+operation makes that bundle's package requirements eligible when the recipe
+also includes the corresponding `packages` operation. Unselected bundles do
+not contribute packages.
+
+Root `config.yaml` can override a named list or add a new operation under the
+same section's `file_operations`. Mappings merge; each file list is replaced
+as a whole. An empty list disables that operation's work without removing its
+files or existing managed blocks. Names are available in the installer menu on
+the next session. Python-operation names, including `custom_files.files`, cannot
+be redeclared as named file operations.
+
+The first config declaring a section's `file_operations` establishes its source
+directory and package owner. Later configurations can change values or add
+operations without changing that association. In the example, relative sources
+always start at `plugins/site_tools/`, even for lists overridden or added in root
+YAML. If a section is first declared in core or root YAML, relative sources use
+that config file's directory and there is no plugin package contribution.
+Use separate section names for bundles that should contribute packages
+independently. A section name need not match its bundle directory name.
+
+Each file entry supports all properties below. Account precedence is the entry's
+`user`, then `<section>.user`, then `target.user`. Source and target paths have
+separate meanings: `local_source` is on the installer computer; `target` and
+`~/` refer to the selected target computer or mounted image.
+
 ## Usage & Properties
 
 List the files under `custom_files.files`, then select `custom_files: [files]` in
@@ -93,8 +164,10 @@ orchestrations:
   each separately managed block within a file.
 - `content`: (Optional String) Multi-line string literal representing the file contents.
 - `local_source`: (Optional String) A source file on the **installer computer**.
-  Prefer an absolute path. Relative paths use the installer's working directory,
-  not the YAML file's directory. Provide `content` OR `local_source`, not both.
+  For the legacy `custom_files.files` list, relative paths use the installer's
+  working directory. Named file operations use the source directory described
+  above. Absolute paths work with either form. Provide `content` OR
+  `local_source`, not both.
 - `mode`: (Optional String) File permissions in quoted octal form, such as `"0644"`
   for a readable configuration file or `"0755"` for an executable script. Quote
   the value so YAML does not interpret it as a number. Permissions are checked

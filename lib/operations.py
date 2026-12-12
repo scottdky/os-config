@@ -96,13 +96,14 @@ class OperationBase(ABC):
     packageKind: PackageKind | None = None
     # Account-aware operations inherit target.user but resolve IDs only in apply().
     usesTargetUser: bool = False
-    # Configured instances are supplied by a module's get_operations(snapshot).
-    discoverByClass: bool = True
 
     def __init__(self, moduleName: str, name: str, requiredConfigs: dict[str, dict[str, object]]) -> None:
         self.moduleName = moduleName
         self.name = name
         self.requiredConfigs = requiredConfigs
+        modulePath = type(self).__module__
+        # Configured file operations override this with their YAML bundle's owner.
+        self.pluginName: str | None = modulePath.split('.')[1] if modulePath.startswith('plugins.') else None
 
     def is_manager_compatible(self, mgr: BaseManager) -> tuple[bool, str]:
         """Check if this operation can be executed by the given manager.
@@ -399,9 +400,9 @@ def run_operations_with_manager(mgr: BaseManager, operations: list[OperationBase
             # Cancelled plugin operations do not contribute requirements.
             activeOperations = [op for _, op, _ in preparedOperations] + [op for _, op in packageOperations]
             selectedPlugins = {
-                type(operation).__module__.split('.')[1]
+                operation.pluginName
                 for operation in activeOperations
-                if type(operation).__module__.startswith('plugins.')
+                if operation.pluginName is not None
             }
             packageKinds = [op.packageKind for _, op in packageOperations if op.packageKind is not None]
             packagePlan = resolve_package_plan(configSnapshot, selectedPlugins, packageKinds)

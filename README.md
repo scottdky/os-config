@@ -461,7 +461,7 @@ python install.py
 
 This CLI:
 - Loads merged config from `core/**/config.yaml`, `plugins/**/config.yaml`, and root `config.yaml`
-- Dynamically discovers operations from `OperationBase` subclasses and module factories under `core` and `plugins`
+- Discovers Python operations under `core` and `plugins`, and named file operations declared in YAML
 - Selects the target first: local, SSH, image file, or SD card
 - Lists orchestration names in merged configuration order
 - Provides a `custom (manual operation selection)` option to select multiple operations interactively
@@ -513,24 +513,27 @@ layer (`core`, `plugin`, or `root`), and plugin directory name when applicable.
 `snapshot.as_dict()` returns the merged tree, and `snapshot.get_section(name)`
 returns one section. All three return independent copies.
 
-`build_operation_registry(snapshot)` also uses that same snapshot. A plugin
-package can export `get_operations(configSnapshot)` from its `__init__.py` to
-return a list of operation instances whose names come from YAML. Discovery calls
-the factory once per registry build; the factory must not reload configuration
-or access the target. Define its configured operation class inside the plugin
-package and set `discoverByClass = False` so discovery does not also try to
-construct it without arguments. Existing classes keep automatic no-argument
-construction by default. Duplicate module/operation names are rejected across
-both discovery methods.
+`build_operation_registry(snapshot)` uses that same snapshot. It discovers
+Python operation classes with no-argument constructors, then calls core's
+`configured_file_operations(snapshot)` to register named file lists declared
+under `<section>.file_operations`. Duplicate module/operation names are rejected,
+including collisions between Python and YAML operations. Registration does not
+reload YAML or access the target.
 
-For file-based operations, subclass `lib.file_operations.FileListOperation`.
-Its constructor takes `moduleName`, `name`, and an optional absolute `sourceBase`
-for relative local sources. Override `files_from_config(configs)` to select a
-named list from your section; the default reads `configs['files']`. The shared
-implementation handles file actions, account resolution, permissions and error
-reporting. Keep the concrete subclass in `plugins.<directory>` so package
-planning associates selected operations with the correct plugin. Each operation
-gets its settings from the runner's snapshot when gathering configuration.
+A configuration-only bundle needs no Python module or `__init__.py`. Its
+`config.yaml` can be anywhere below `plugins/<bundle>/`, including `resources/`.
+The first config declaring a section's `file_operations` establishes that
+section's source directory and package owner. Later overrides and new operation
+names added to that section retain both. Relative sources use the bundle
+directory; for a section first declared in core or root YAML, they use that
+config's directory. See [named file operations](core/custom_files.md#named-file-operations)
+for a complete example using a fictional bundle.
+
+`CustomFilesOperation()` still implements `custom_files.files`. The same class
+also accepts `moduleName`, `name`, and keyword-only `sourceBase` and `pluginName`
+to execute a named file list. There is one file implementation for both forms;
+no per-bundle subclass or factory is needed. Each operation gathers settings
+from the runner's snapshot before execution.
 
 Direct `operation.execute(mgr)` and `operation.gather_config(mgr)` calls still
 work and load fresh YAML. Both accept `configSnapshot=snapshot` to reuse a load.
@@ -541,8 +544,10 @@ image account if no `user` was supplied. The `load_config()` and
 process-global cache.
 
 Package planning uses the snapshot's original source documents, without reading
-or merging YAML again. The runner derives active plugin names from selected
-operation classes under `plugins.<directory>`, once prompting is complete, and
+or merging YAML again. The runner reads `pluginName` from selected operations,
+once prompting is complete. Python operations initialize that attribute from
+their class location under `plugins.<directory>`; configured file operations
+receive it from their declaring configuration bundle. The runner then
 calls `resolve_package_plan` from `lib.package_config` once per run. Both apt and
 pip receive copies of the resulting lists and source labels. The snapshot's
 generic `as_dict()` and `get_section()` views remain the ordinary merged YAML;

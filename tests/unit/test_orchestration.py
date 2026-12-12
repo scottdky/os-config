@@ -16,6 +16,7 @@ from lib.orchestration import (
     parse_orchestrations_from_config,
     resolve_operations,
 )
+from lib.config import ConfigSnapshot, ConfigSource
 
 
 @pytest.mark.unit
@@ -34,8 +35,9 @@ def test_build_operation_registry_discovers_core_operations():
 def test_builtin_recipes_cover_all_core_operations(projectRoot):
     """Every core operation is available in a recipe without a user config."""
     configPath = Path(projectRoot) / 'core/config.yaml'
-    recipes = parse_orchestrations_from_config(yaml.safe_load(configPath.read_text()))
-    registry = build_operation_registry()
+    configValues = yaml.safe_load(configPath.read_text())
+    recipes = parse_orchestrations_from_config(configValues)
+    registry = build_operation_registry(ConfigSnapshot([ConfigSource(str(configPath), 'core', configValues)]))
     covered = {
         (op.moduleName, op.name)
         for specs in recipes.values()
