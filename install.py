@@ -18,7 +18,7 @@ def run_install_cli() -> None:
     """Select a target, then run recipes against it until the user exits."""
 
     configSnapshot = load_config_snapshot()
-    registry = build_operation_registry()
+    registry = build_operation_registry(configSnapshot)
     definedOrchestrations = parse_orchestrations_from_config(configSnapshot.as_dict())
 
     choices = list(definedOrchestrations.keys())

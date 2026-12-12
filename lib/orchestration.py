@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 import importlib
 import pkgutil
+from types import ModuleType
 from typing import Any
 from typing import cast
 
 from lib.managers import get_multi_selection
+from lib.config import ConfigSnapshot, load_config_snapshot
 from lib.operations import OperationBase, run_operations_with_manager
 
 
@@ -25,15 +27,21 @@ class OperationSpec:
     operationName: str
 
 
-def build_operation_registry() -> dict[str, dict[str, OperationBase]]:
+def build_operation_registry(configSnapshot: ConfigSnapshot | None = None) -> dict[str, dict[str, OperationBase]]:
     """Build available operation instances grouped by module.
+
+    Args:
+        configSnapshot: Already loaded settings shared with the runner. Modules
+            can export get_operations(snapshot) to create configured operations.
+            Without a supplied snapshot, load configuration once here.
 
     Returns:
         dict[str, dict[str, OperationBase]]: Registry by module then operation name.
     """
 
-    _import_operation_modules('core')
-    _import_operation_modules('plugins')
+    if configSnapshot is None:
+        configSnapshot = load_config_snapshot()
+    modules = _import_operation_modules('core') + _import_operation_modules('plugins')
 
     operations: list[OperationBase] = []
     for operationClass in sorted(_iter_operation_subclasses(OperationBase), key=lambda cls: (cls.__module__, cls.__name__)):
@@ -46,6 +54,17 @@ def build_operation_registry() -> dict[str, dict[str, OperationBase]]:
             raise ValueError(
                 f'Operation class {operationClass.__module__}.{operationClass.__name__} must support no-arg construction.'
             ) from exc
+
+    for module in modules:
+        factory = getattr(module, 'get_operations', None)
+        if factory is None:
+            continue
+        configuredOperations = factory(configSnapshot)
+        if not isinstance(configuredOperations, list) or any(
+            not isinstance(operation, OperationBase) for operation in configuredOperations
+        ):
+            raise ValueError(f'{module.__name__}.get_operations must return a list of operations.')
+        operations.extend(configuredOperations)
 
     registry: dict[str, dict[str, OperationBase]] = {}
     for operation in operations:
@@ -60,26 +79,30 @@ def _is_registry_operation_class(operationClass: type[OperationBase]) -> bool:
     """Return True when an operation class belongs to a discoverable module path."""
 
     moduleName = operationClass.__module__
-    return moduleName.startswith('core.') or moduleName.startswith('plugins.')
+    return operationClass.discoverByClass and moduleName.startswith(('core.', 'plugins.'))
 
 
-def _import_operation_modules(packageName: str) -> None:
+def _import_operation_modules(packageName: str) -> list[ModuleType]:
     """Import all modules under a package to register operation subclasses."""
 
     try:
         package = importlib.import_module(packageName)
-    except ModuleNotFoundError:
-        return
+    except ModuleNotFoundError as exc:
+        if exc.name != packageName:
+            raise
+        return []
 
     packagePath = getattr(package, '__path__', None)
     if packagePath is None:
-        return
+        return []
 
-    for moduleInfo in pkgutil.iter_modules(packagePath, prefix=f'{packageName}.'):
+    modules = []
+    for moduleInfo in sorted(pkgutil.iter_modules(packagePath, prefix=f'{packageName}.'), key=lambda info: info.name):
         shortName = moduleInfo.name.rsplit('.', 1)[-1]
         if shortName.startswith('_'):
             continue
-        importlib.import_module(moduleInfo.name)
+        modules.append(importlib.import_module(moduleInfo.name))
+    return modules
 
 
 def _iter_operation_subclasses(baseClass: type[OperationBase]) -> list[type[OperationBase]]:

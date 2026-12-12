@@ -72,7 +72,7 @@ def installer_session(monkeypatch):
         },
     })])
     monkeypatch.setattr(install, 'load_config_snapshot', mock.Mock(return_value=snapshot))
-    monkeypatch.setattr(install, 'build_operation_registry', lambda: {'test': {'operation': operation}})
+    monkeypatch.setattr(install, 'build_operation_registry', lambda configSnapshot: {'test': {'operation': operation}})
     manager = mock.MagicMock(name='target')
     manager.__enter__.return_value = manager
     selectTarget = mock.Mock(return_value=manager)

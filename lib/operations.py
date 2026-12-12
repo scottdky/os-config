@@ -96,6 +96,8 @@ class OperationBase(ABC):
     packageKind: PackageKind | None = None
     # Account-aware operations inherit target.user but resolve IDs only in apply().
     usesTargetUser: bool = False
+    # Configured instances are supplied by a module's get_operations(snapshot).
+    discoverByClass: bool = True
 
     def __init__(self, moduleName: str, name: str, requiredConfigs: dict[str, dict[str, object]]) -> None:
         self.moduleName = moduleName

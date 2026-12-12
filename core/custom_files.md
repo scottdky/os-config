@@ -86,7 +86,11 @@ orchestrations:
 - `group`: (Optional String) Target group name overriding the default group.
 - `action`: (Optional String) `replace` (default) overwrites the file when its
   contents differ. `append` adds the supplied text as a complete block, unless
-  that exact block is already present. Both actions support `content` and `local_source`.
+  that exact block is already present. `block` inserts or updates a marked block,
+  preserving surrounding text. All actions support `content` and `local_source`.
+- `block_id`: (Required for `action: block`, otherwise omit) Stable identifier
+  using letters, digits, dots, underscores or hyphens. Use a different ID for
+  each separately managed block within a file.
 - `content`: (Optional String) Multi-line string literal representing the file contents.
 - `local_source`: (Optional String) A source file on the **installer computer**.
   Prefer an absolute path. Relative paths use the installer's working directory,
@@ -110,6 +114,27 @@ Append preserves blank lines and repeated lines within the block, and adds a
 newline when needed to keep the block on separate lines. Repeating the same
 configuration does not append the same block again. Editing the configured block
 appends the new version; it does not remove or update an older version.
+
+Use `action: block` when changed text should replace the earlier version:
+
+```yaml
+custom_files:
+  files:
+    - target: "~/.bashrc"
+      action: block
+      block_id: site.shortcuts
+      content: |
+        alias gst='git status'
+      mode: "0644"
+```
+
+This surrounds the content with `# BEGIN os-config:site.shortcuts` and
+`# END os-config:site.shortcuts`. Keep the ID unchanged to update the same
+block. Content outside the markers is preserved; unchanged content is not
+rewritten. Duplicate, incomplete, nested, overlapping, or malformed markers
+cause an error before writing that file. These markers require a file format
+that accepts hash comments. Removing the YAML entry does not delete the block.
+Existing unmarked text is preserved and is not automatically adopted or removed.
 
 The operation shares the text-building logic used by the manager's `append()`
 helper. For a single line, it also uncomments an existing matching line. Multiline blocks are

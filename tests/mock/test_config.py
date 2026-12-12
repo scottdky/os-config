@@ -347,7 +347,7 @@ def test_installer_reuses_snapshot_across_recipes_despite_file_edits(clean_env, 
             path.write_text("example: {value: edited}\n", encoding="utf-8")
             return OperationLogRecord(self.name, False)
 
-    monkeypatch.setattr(install, "build_operation_registry", lambda: {
+    monkeypatch.setattr(install, "build_operation_registry", lambda configSnapshot: {
         "example": {name: SessionOperation(name) for name in ("first", "second")},
     })
     monkeypatch.setattr(install, "interactive_create_manager", lambda: mock_manager)

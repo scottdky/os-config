@@ -13,6 +13,49 @@ def test_custom_files_no_files(mock_manager):
     record = op.apply(mock_manager, {"files": []})
     assert record.changed is False
 
+
+@pytest.mark.parametrize('useSource', [False, True])
+def test_custom_files_block_update_and_ownership(mock_manager, tmp_path, useSource):
+    mock_manager.accounts['pi'] = 'pi:x:2100:2200:Pi:/home/pi:/bin/bash'
+    target = '/home/pi/.screenrc'
+    mock_manager.write_file(target, 'startup_message off\n')
+    entry = {'target': '~/.screenrc', 'action': 'block', 'block_id': 'site.screen', 'mode': '0600'}
+    source = tmp_path / 'settings.txt'
+    source.write_text('scrollback 10000\n')
+    entry.update({'local_source': str(source)} if useSource else {'content': 'scrollback 10000\n'})
+    configs = {'user': 'pi', 'files': [entry]}
+    operation = CustomFilesOperation()
+    record = operation.apply(mock_manager, configs)
+    assert record.changed and not record.errors
+    assert mock_manager.fileOwners[target] == (2100, 2200)
+    assert not operation.apply(mock_manager, configs).changed
+    source.write_text('scrollback 20000\n')
+    if not useSource:
+        entry['content'] = 'scrollback 20000\n'
+    assert operation.apply(mock_manager, configs).changed
+    result = mock_manager.read_file(target)
+    assert result.startswith('startup_message off\n')
+    assert result.count('# BEGIN os-config:site.screen') == 1
+    assert 'scrollback 20000' in result and 'scrollback 10000' not in result
+
+
+@pytest.mark.parametrize('entry', [
+    {'action': 'block', 'block_id': 'site.shell'},
+    {'action': 'block'},
+    {'action': 'block', 'block_id': 'invalid id'},
+    {'action': 'replace', 'block_id': 'site.shell'},
+])
+def test_invalid_block_leaves_file_and_permissions_untouched(mock_manager, entry):
+    target = '/etc/site.conf'
+    original = '# BEGIN os-config:site.shell\nunterminated\n'
+    mock_manager.write_file(target, original)
+    record = CustomFilesOperation().apply(mock_manager, {'files': [
+        dict(entry, target=target, content='new', mode='0600'),
+    ]})
+    assert record.errors and not record.changed
+    assert mock_manager.read_file(target) == original
+    assert not any(command.startswith(('chmod ', 'chown ', 'mkdir ')) for command, _ in mock_manager.run_history)
+
 def test_custom_files_create_new(mock_manager, tmp_path):
     # Setup some source file
     source_path = os.path.join(tmp_path, "local_source.txt")

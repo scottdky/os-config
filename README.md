@@ -448,6 +448,8 @@ repository or anywhere else on that computer; see [custom files](core/custom_fil
 For example, use `action: append` to add a configuration block to an existing
 text file. Append skips a complete text block that is already present. Without
 an `action`, custom files replace whole files, as does explicit `action: replace`.
+Use `action: block` with a stable `block_id` to update a section of a shared
+file in place. See [custom files](core/custom_files.md) for marker behavior.
 
 ## Cross-Module Orchestration CLI
 
@@ -459,7 +461,7 @@ python install.py
 
 This CLI:
 - Loads merged config from `core/**/config.yaml`, `plugins/**/config.yaml`, and root `config.yaml`
-- Dynamically discovers available operations from `OperationBase` subclasses under `core` and `plugins`
+- Dynamically discovers operations from `OperationBase` subclasses and module factories under `core` and `plugins`
 - Selects the target first: local, SSH, image file, or SD card
 - Lists orchestration names in merged configuration order
 - Provides a `custom (manual operation selection)` option to select multiple operations interactively
@@ -511,6 +513,25 @@ layer (`core`, `plugin`, or `root`), and plugin directory name when applicable.
 `snapshot.as_dict()` returns the merged tree, and `snapshot.get_section(name)`
 returns one section. All three return independent copies.
 
+`build_operation_registry(snapshot)` also uses that same snapshot. A plugin
+package can export `get_operations(configSnapshot)` from its `__init__.py` to
+return a list of operation instances whose names come from YAML. Discovery calls
+the factory once per registry build; the factory must not reload configuration
+or access the target. Define its configured operation class inside the plugin
+package and set `discoverByClass = False` so discovery does not also try to
+construct it without arguments. Existing classes keep automatic no-argument
+construction by default. Duplicate module/operation names are rejected across
+both discovery methods.
+
+For file-based operations, subclass `lib.file_operations.FileListOperation`.
+Its constructor takes `moduleName`, `name`, and an optional absolute `sourceBase`
+for relative local sources. Override `files_from_config(configs)` to select a
+named list from your section; the default reads `configs['files']`. The shared
+implementation handles file actions, account resolution, permissions and error
+reporting. Keep the concrete subclass in `plugins.<directory>` so package
+planning associates selected operations with the correct plugin. Each operation
+gets its settings from the runner's snapshot when gathering configuration.
+
 Direct `operation.execute(mgr)` and `operation.gather_config(mgr)` calls still
 work and load fresh YAML. Both accept `configSnapshot=snapshot` to reuse a load.
 `execute_with_config(mgr, values)` continues to execute explicitly supplied
@@ -560,7 +581,8 @@ def apply(self, mgr, configs):
 `install_file(source, path, ...)` and `write_managed_file(path, content, ...)`
 return whether anything changed and check metadata even when text matches.
 They support `owner` (a target username or `TargetUser`), `group` (a target group
-name), `mode`, `executable`, and `append`. Sources must be UTF-8 text. Resolve
+name), `mode`, `executable`, `append`, and `blockId`. Pass `blockId` to replace a
+managed hash-comment block; it cannot be combined with `append`. Sources must be UTF-8 text. Resolve
 `~/` with `mgr.target_path(path, targetUser)` before calling these helpers.
 
 For a root-owned file inside a user's home, pass `owner='root'` and

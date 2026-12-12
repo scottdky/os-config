@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from types import TracebackType
 from typing import Any
 
+from lib.managed_block import replace_managed_block
 from .util import get_single_selection
 
 DEFAULT_MOUNT_PATH = '/tmp/os_image'
@@ -244,7 +245,8 @@ class BaseManager:
 
     def write_managed_file(self, path: str | PurePosixPath, content: str, *, owner: TargetUser | str | None = None,
                            group: str | None = None, mode: str | None = None, executable: bool = False,
-                           append: bool = False, parentOwner: TargetUser | None = None) -> bool:
+                           append: bool = False, parentOwner: TargetUser | None = None,
+                           blockId: str | None = None) -> bool:
         """Write text and ensure target ownership/mode, even when text is unchanged.
 
         Args:
@@ -257,6 +259,8 @@ class BaseManager:
             executable: Add all three execute bits to the selected mode.
             append: Use the same complete-block rules as append().
             parentOwner: Selected home account, independent of a file owner override.
+            blockId: Replace this marked block instead of the whole file. Cannot
+                be combined with append; markers use hash comments.
 
         Returns:
             bool: Whether content, directories, ownership, or mode changed.
@@ -265,6 +269,8 @@ class BaseManager:
         desiredMode = self._parse_mode(mode)
         if not isinstance(content, str):
             raise ValueError('Managed file content must be text.')
+        if append and blockId is not None:
+            raise ValueError('Use either append or blockId, not both.')
         if isinstance(owner, str):
             owner = self.resolve_user(owner)
         previous = self.file_metadata(path)
@@ -276,6 +282,8 @@ class BaseManager:
         quotedPath = shlex.quote(str(path))
         original = self.run_or_raise(f'cat -- {quotedPath}', sudo=True).stdout if previous else None
         updated = self.append_text(original or '', content) if append else content
+        if blockId is not None:
+            updated = replace_managed_block(original or '', content, blockId)
         changed = self.ensure_directory(path.parent, parentOwner=parentOwner or owner)
         if original != updated:
             self.write_file(str(path), updated, sudo=True)
