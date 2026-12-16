@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import importlib
+import importlib.util
+import inspect
+from pathlib import Path
 import pkgutil
+import sys
+from hashlib import sha256
 from typing import Any
 from typing import cast
 
@@ -56,6 +61,9 @@ def build_operation_registry(configSnapshot: ConfigSnapshot | None = None) -> di
                 f'Operation class {operationClass.__module__}.{operationClass.__name__} must support no-arg construction.'
             ) from exc
 
+    externalNames = set(configSnapshot.get_section('plugins'))
+    operations = [op for op in operations if op.pluginName not in externalNames]
+    operations.extend(_external_plugin_operations(configSnapshot))
     operations.extend(configured_file_operations(configSnapshot))
 
     registry: dict[str, dict[str, OperationBase]] = {}
@@ -65,6 +73,42 @@ def build_operation_registry(configSnapshot: ConfigSnapshot | None = None) -> di
             raise ValueError(f'Duplicate operation discovered: {operation.moduleName}.{operation.name}')
         moduleRegistry[operation.name] = operation
     return registry
+
+
+def _external_plugin_operations(snapshot: ConfigSnapshot) -> list[OperationBase]:
+    """Load <name>.py from registered external bundles that supplied YAML.
+
+    Inspect each selected module directly so previously loaded plugins cannot
+    leak into later registries whose configuration no longer selects them.
+    """
+    configuredNames = set(snapshot.get_section('plugins'))
+    paths = {source.pluginName: Path(source.pluginPath) for source in snapshot.sources
+             if source.pluginName in configuredNames and source.pluginPath is not None}
+    operations = []
+    for name, path in sorted(paths.items()):
+        entry = path / f'{name}.py'
+        if not entry.is_file():
+            continue  # Config-only bundles need no Python entrypoint.
+        moduleName = '_os_config_plugin_' + sha256(str(entry.resolve()).encode()).hexdigest()
+        module = sys.modules.get(moduleName)
+        if module is None:
+            spec = importlib.util.spec_from_file_location(moduleName, entry, submodule_search_locations=[str(path)])
+            if spec is None or spec.loader is None:
+                raise ImportError(f'Could not load plugin entrypoint: {entry}')
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[moduleName] = module
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                sys.modules.pop(moduleName, None)
+                raise
+        for _, cls in inspect.getmembers(module, inspect.isclass):
+            if cls.__module__ != moduleName or not issubclass(cls, OperationBase) or inspect.isabstract(cls):
+                continue
+            operation = cls()
+            operation.pluginName = name
+            operations.append(operation)
+    return operations
 
 
 def _is_registry_operation_class(operationClass: type[OperationBase]) -> bool:

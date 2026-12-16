@@ -129,6 +129,33 @@ file paths are sorted alphabetically, so plugin directories load in alphabetical
 order. Later files override earlier values; root `config.yaml` has highest
 priority, regardless of directory depth.
 
+For configuration/resource bundles kept outside this repository, point root
+`config.yaml` at their directories:
+
+```yaml
+plugins:
+  myplugin: /absolute/path/to/myplugin
+```
+
+Here `myplugin` is a placeholder for your plugin's name, not a supplied plugin.
+Replace the name and path with your actual plugin name and directory. This entry
+registers that directory so OS Builder can load the plugin's configuration and
+optional Python operations.
+Each directory is searched recursively for `config.yaml`, including under
+`resources/`. Relative directory paths start at the OS builder project directory,
+regardless of the current working directory. Explicit locations replace in-tree
+configuration for the same plugin name. All plugin configurations merge in
+alphabetical plugin-name order, and root values still override them. Root YAML
+is read once to locate these directories and its values are merged last.
+
+The mapping loads configurations and resources, including named file operations.
+If the bundle contains `<plugin-name>.py` (for example, `myplugin/myplugin.py`),
+the registry also imports its concrete `OperationBase` subclasses with no-argument
+constructors. Only register trusted plugin directories: Python imports execute
+code on the installer computer. Registration does not run recipes or migrate
+legacy operations. Relative resource paths retain their bundle directory, and package
+requirements still contribute only when that bundle has a selected operation.
+
 Mappings merge recursively. Scalars and ordinary lists replace earlier values,
 including the entire `custom_files.files` list. Omitted keys retain inherited
 values; `[]` clears an ordinary inherited list and `null` replaces an inherited
@@ -520,8 +547,14 @@ under `<section>.file_operations`. Duplicate module/operation names are rejected
 including collisions between Python and YAML operations. Registration does not
 reload YAML or access the target.
 
+External Python entrypoints are loaded only from bundles registered in root
+`plugins` that supplied YAML. Their operations receive the bundle's package owner
+automatically. Removing a bundle from a later snapshot removes its operations
+from that registry, even if Python previously imported the module.
+
 A configuration-only bundle needs no Python module or `__init__.py`. Its
-`config.yaml` can be anywhere below `plugins/<bundle>/`, including `resources/`.
+`config.yaml` can be anywhere below `plugins/<bundle>/` or an external directory
+registered in root `plugins`, including `resources/`.
 The first config declaring a section's `file_operations` establishes that
 section's source directory and package owner. Later overrides and new operation
 names added to that section retain both. Relative sources use the bundle

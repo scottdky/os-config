@@ -44,14 +44,17 @@ class ConfigSource:
     """One YAML file before merging, with its place in the configuration hierarchy.
 
     ``path`` is the absolute discovery path, preserving plugin ownership when
-    the file is a symlink. ``pluginName`` is the directory immediately beneath
-    plugins, or None for core, root, and a shared plugins/config.yaml file.
+    the file is a symlink. ``pluginName`` is the name in root ``plugins`` or the
+    directory immediately beneath plugins; it is None for core, root, and a
+    shared plugins/config.yaml file.
+    ``pluginPath`` records the plugin directory, including external locations.
     """
 
     path: str
     layer: Literal['core', 'plugin', 'root']
     values: Dict[str, Any] = field(repr=False)
     pluginName: str | None = None
+    pluginPath: str | None = None
 
 
 class ConfigSnapshot:
@@ -161,7 +164,7 @@ def _get_project_root() -> str:
     return str(Path(__file__).resolve().parents[1])
 
 def _find_config_files() -> list[str]:
-    """Find configs in precedence order: core, alphabetical plugins, then root.
+    """Find in-tree configs in precedence order: core, alphabetical plugins, then root.
 
     Paths within core and plugins are sorted alphabetically relative to their
     search root. Preserve discovery paths so a symlink's destination does not
@@ -191,31 +194,87 @@ def _deep_merge(base: Dict[str, Any], update: Dict[str, Any]) -> None:
         else:
             base[k] = v
 
+def _read_config_file(path: str | Path) -> Dict[str, Any] | None:
+    """Read one settings mapping, reporting unreadable or invalid YAML."""
+    try:
+        with open(path, 'r', encoding='utf-8') as stream:
+            data = yaml.safe_load(stream) or {}
+    except (OSError, ParserError, ScannerError) as exc:
+        print(f'Warning: Failed to load config file {path}: {exc}')
+        return None
+    if not isinstance(data, dict):
+        raise ValueError(f'Configuration file {path} must contain a mapping.')
+    return data
+
+
+def _external_plugin_paths(rootPath: Path, rootValues: Dict[str, Any]) -> dict[str, Path]:
+    """Resolve root plugins: entries against the project directory, never the CWD."""
+    configured = rootValues.get('plugins', {})
+    if not isinstance(configured, dict):
+        raise ValueError('Root plugins must be a mapping of plugin names to directories.')
+    paths = {}
+    for name, directory in configured.items():
+        if (not isinstance(name, str) or not name.strip()
+                or not isinstance(directory, str) or not directory.strip()):
+            raise ValueError('Each root plugins entry needs a name and a directory path.')
+        path = (rootPath / Path(directory).expanduser()).absolute()
+        if not path.is_dir():
+            raise ValueError(f'Plugin directory for {name!r} does not exist: {path}')
+        paths[name] = path
+    return paths
+
+
 def load_config_snapshot() -> ConfigSnapshot:
-    """Read each discovered YAML file once and retain its source and values."""
+    """Read YAML once, merging core, alphabetical plugins, then root settings.
+
+    Root is read first to locate external plugin directories, but its values are
+    merged last. Explicit locations replace an in-tree plugin with the same name.
+    External locations supply YAML and resources; the operation registry also
+    loads their optional <plugin-name>.py entrypoints.
+    """
     rootPath = Path(_get_project_root())
+    rootConfig = rootPath / CONFIG_FILE
+    rootValues = _read_config_file(rootConfig) if rootConfig.exists() else None
+    pluginPaths = _external_plugin_paths(rootPath, rootValues or {})
     sources: list[ConfigSource] = []
 
     for fpath in _find_config_files():
-        try:
-            with open(fpath, 'r', encoding='utf-8') as f:
-                data = yaml.safe_load(f) or {}
-        except (OSError, ParserError, ScannerError) as e:
-            print(f"Warning: Failed to load config file {fpath}: {e}")
-            continue
-
         relativePath = Path(fpath).relative_to(rootPath)
         pluginName = None
+        pluginPath = None
         layer: Literal['core', 'plugin', 'root']
         if relativePath == Path(CONFIG_FILE):
-            layer = 'root'
-        elif relativePath.parts[0] == 'core':
+            continue  # Already read; append after all plugin sources.
+        if relativePath.parts[0] == 'core':
             layer = 'core'
         else:
             layer = 'plugin'
             if len(relativePath.parts) > 2:
                 pluginName = relativePath.parts[1]
-        sources.append(ConfigSource(fpath, layer, data, pluginName))
+                if pluginName in pluginPaths:
+                    continue
+                pluginPath = str(rootPath / 'plugins' / pluginName)
+        values = _read_config_file(fpath)
+        if values is not None:
+            sources.append(ConfigSource(fpath, layer, values, pluginName, pluginPath))
+
+    for pluginName, pluginPath in pluginPaths.items():
+        for path in sorted(pluginPath.rglob(CONFIG_FILE)):
+            values = _read_config_file(path)
+            if values is not None:
+                sources.append(ConfigSource(str(path), 'plugin', values, pluginName, str(pluginPath)))
+
+    # External and in-tree plugin configs share the same alphabetical order.
+    def source_order(source: ConfigSource) -> tuple[int, str]:
+        if source.layer == 'core':
+            return 0, str(Path(source.path).relative_to(rootPath / 'core'))
+        if source.pluginPath is not None:
+            return 1, f'{source.pluginName}/{Path(source.path).relative_to(source.pluginPath).as_posix()}'
+        return 1, str(Path(source.path).relative_to(rootPath / 'plugins'))
+
+    sources.sort(key=source_order)
+    if rootValues is not None:
+        sources.append(ConfigSource(str(rootConfig), 'root', rootValues))
 
     return ConfigSnapshot(sources)
 

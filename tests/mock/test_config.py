@@ -129,6 +129,74 @@ def test_later_alphabetical_plugin_overrides_earlier_plugin(clean_env):
     assert config.load_config("example") == {"value": "zeta"}
 
 
+def test_external_configs_merge_with_local_plugins_then_root_and_are_read_once(clean_env):
+    external = clean_env / 'separate-repository'
+    resources = external / 'resources'
+    resources.mkdir(parents=True)
+    documents = [
+        (clean_env / 'core/config.yaml', {'example': {'value': 'core', 'core': True}}),
+        (clean_env / 'plugins/myplugin/config.yaml', {'example': {'value': 'local', 'local': True}}),
+        (resources / 'config.yaml', {'example': {'value': 'external', 'external': True}}),
+        (clean_env / 'config.yaml', {'plugins': {'zeta': str(external)}, 'example': {'root': True}}),
+    ]
+    for path, values in documents:
+        path.write_text(yaml.safe_dump(values), encoding='utf-8')
+
+    with patch('lib.config.yaml.safe_load', wraps=yaml.safe_load) as parse:
+        snapshot = config.load_config_snapshot()
+        assert parse.call_count == len(documents)
+    assert [source.path for source in snapshot.sources] == [str(path) for path, _ in documents]
+    assert snapshot.get_section('example') == {'value': 'external', 'core': True, 'local': True,
+                                             'external': True, 'root': True}
+    pluginSource = snapshot.sources[2]
+    assert (pluginSource.pluginName, pluginSource.pluginPath) == ('zeta', str(external))
+
+    # The explicit name, rather than the repository's directory name, determines order.
+    rootValues = {'plugins': {'alpha': str(external)}}
+    (clean_env / 'config.yaml').write_text(yaml.safe_dump(rootValues), encoding='utf-8')
+    assert config.load_config('example')['value'] == 'local'
+    rootValues['example'] = {'value': 'root'}
+    (clean_env / 'config.yaml').write_text(yaml.safe_dump(rootValues), encoding='utf-8')
+    assert config.load_config('example')['value'] == 'root'
+
+
+def test_external_path_replaces_local_plugin_and_is_relative_to_project(clean_env, monkeypatch):
+    external = clean_env / 'separate-repository'
+    external.mkdir()
+    (external / 'config.yaml').write_text('example: {external: true}\n', encoding='utf-8')
+    (clean_env / 'plugins/myplugin/config.yaml').write_text('example: {old_local: true}\n', encoding='utf-8')
+    (clean_env / 'config.yaml').write_text('plugins: {myplugin: separate-repository}\n', encoding='utf-8')
+    monkeypatch.chdir(clean_env / 'core')
+
+    snapshot = config.load_config_snapshot()
+    assert snapshot.get_section('example') == {'external': True}
+    assert [source.path for source in snapshot.sources] == [str(external / 'config.yaml'),
+                                                          str(clean_env / 'config.yaml')]
+
+
+@pytest.mark.parametrize('plugins, message', [
+    ([], 'mapping'),
+    (None, 'mapping'),
+    ({'example': 123}, 'directory path'),
+    ({'': 'core'}, 'name'),
+    ({'example': 'missing-directory'}, 'does not exist'),
+])
+def test_invalid_external_plugin_settings_are_reported(clean_env, plugins, message):
+    (clean_env / 'config.yaml').write_text(yaml.safe_dump({'plugins': plugins}), encoding='utf-8')
+    with pytest.raises(ValueError, match=message):
+        config.load_config_snapshot()
+
+
+def test_invalid_yaml_is_reported_and_skipped(clean_env, capsys):
+    invalid = clean_env / 'plugins/myplugin/config.yaml'
+    invalid.write_text('example: [\n', encoding='utf-8')
+    (clean_env / 'core/config.yaml').write_text('example: {value: core}\n', encoding='utf-8')
+    snapshot = config.load_config_snapshot()
+    assert snapshot.get_section('example') == {'value': 'core'}
+    assert len(snapshot.sources) == 1
+    assert f'Warning: Failed to load config file {invalid}' in capsys.readouterr().out
+
+
 def test_symlink_destination_does_not_change_precedence(clean_env):
     """A plugin config linked outside its directory still overrides core."""
     source = clean_env / "shared.yaml"

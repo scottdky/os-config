@@ -31,10 +31,18 @@ def test_registry_uses_shared_snapshot_and_preserves_legacy_entry(monkeypatch, m
     assert mock_manager.read_file('/etc/legacy') == 'legacy'
 
 
-def test_nested_config_only_bundle_loads_once_and_keeps_origin_on_root_overrides(tmp_path, monkeypatch, mock_manager):
+@pytest.mark.parametrize('location', ['in_tree', 'external', 'external_symlink'])
+def test_nested_config_only_bundle_loads_once_and_keeps_origin_on_root_overrides(
+        tmp_path, monkeypatch, mock_manager, location):
     project = tmp_path / 'project'
-    resources = project / 'plugins/example/resources'
+    project.mkdir()
+    bundle = project / 'plugins/example' if location == 'in_tree' else tmp_path / 'separate-repository'
+    resources = bundle / 'resources'
     resources.mkdir(parents=True)
+    if location == 'external_symlink':
+        link = project / 'linked-bundle'
+        link.symlink_to(bundle, target_is_directory=True)
+        bundle = link
     (resources / 'config.yaml').write_text(yaml.safe_dump({
         'shell_tools': {'file_operations': {
             'aliases': [{'target': '~/old', 'content': 'replaced by root'}],
@@ -43,6 +51,7 @@ def test_nested_config_only_bundle_loads_once_and_keeps_origin_on_root_overrides
     }))
     (resources / 'aliases.txt').write_text('from the bundle\n')
     (project / 'config.yaml').write_text(yaml.safe_dump({
+        'plugins': {} if location == 'in_tree' else {'example': str(bundle)},
         'target': {'user': 'pi'},
         'shell_tools': {'file_operations': {
             'aliases': [{'target': '~/.aliases', 'local_source': 'resources/aliases.txt'}],
@@ -60,7 +69,7 @@ def test_nested_config_only_bundle_loads_once_and_keeps_origin_on_root_overrides
     for name in ['aliases', 'extra']:
         operation = registry['shell_tools'][name]
         assert type(operation) is CustomFilesOperation
-        assert operation.sourceBase == resources.parent
+        assert operation.sourceBase == bundle
         assert operation.pluginName == 'example'  # Namespace need not match directory name.
         assert not operation.execute(mock_manager, configSnapshot=snapshot).errors
     assert mock_manager.read_file('/home/pi/.aliases') == 'from the bundle\n'

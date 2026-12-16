@@ -11,6 +11,12 @@ target:
   # Set a name such as pi for unattended account selection.
   user: null
 
+# Optional external plugin directories, relative to this project or absolute.
+# Loads YAML/resources and optional <plugin-name>.py operation entrypoints.
+# Replace myplugin and its path with your actual plugin name and directory.
+# plugins:
+#   myplugin: /absolute/path/to/myplugin
+
 hostname:
   hostname: ""  # Prompt; Enter keeps the current hostname. Example: "workshop-pi".
   username: "pi"  # Used only by hostname.username; renames an existing account.

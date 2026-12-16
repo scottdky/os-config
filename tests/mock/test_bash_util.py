@@ -5,23 +5,18 @@ import subprocess
 from unittest.mock import Mock
 
 import pytest
-import yaml
-
-from lib.config import ConfigSnapshot, ConfigSource
+from lib.config import ConfigSnapshot, ConfigSource, load_config_snapshot
 from lib.orchestration import build_operation_registry, parse_orchestrations_from_config, resolve_operations
 from lib.operations import run_operations_with_manager
 from lib.package_config import resolve_package_plan
 from core.custom_files import CustomFilesOperation
 
-BUNDLE_PATH = Path(__file__).resolve().parents[2] / 'plugins/bash_util'
-
-
-@pytest.fixture
+@pytest.fixture(scope='module')
 def plugin_source():
-    path = BUNDLE_PATH / 'resources/config.yaml'
-    if not path.exists():
-        pytest.skip('Optional bash_util configuration bundle is not installed')
-    return ConfigSource(str(path), 'plugin', yaml.safe_load(path.read_text()), 'bash_util')
+    for source in load_config_snapshot().sources:
+        if source.pluginName == 'bash_util' and 'bash_util' in source.values:
+            return source
+    pytest.skip('Optional bash_util configuration bundle is not installed')
 
 
 def test_configured_plugin_discovery_and_root_added_operation(plugin_source, mock_manager, monkeypatch):
@@ -47,8 +42,9 @@ def test_configured_plugin_discovery_and_root_added_operation(plugin_source, moc
     # Configured instances still identify their package-contributing plugin.
     assert type(operations[0]) is CustomFilesOperation
     assert operations[0].pluginName == 'bash_util'
-    assert not (BUNDLE_PATH / 'bash_util.py').exists()
-    assert not (BUNDLE_PATH / '__init__.py').exists()
+    bundlePath = Path(plugin_source.pluginPath)
+    assert not (bundlePath / 'bash_util.py').exists()
+    assert not (bundlePath / '__init__.py').exists()
 
 
 def test_shipped_recipes_are_repeatable_and_updates_do_not_install_packages(plugin_source, mock_manager):

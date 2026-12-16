@@ -137,7 +137,9 @@ def configured_file_operations(configSnapshot: ConfigSnapshot) -> list[CustomFil
         if not isinstance(filesByName, dict):
             raise ValueError(f'{moduleName}.file_operations must be a mapping of names to file lists.')
         sourceBase = Path(origin.path).parent
-        if origin.pluginName is not None:
+        if origin.pluginPath is not None:
+            sourceBase = Path(origin.pluginPath)
+        elif origin.pluginName is not None:
             sourceBase = next(parent for parent in Path(origin.path).parents
                               if parent.name == origin.pluginName and parent.parent.name == 'plugins')
         for name, files in filesByName.items():
