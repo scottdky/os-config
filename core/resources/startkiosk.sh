@@ -3,7 +3,7 @@
 SCRIPTS_DIR={{SCRIPTS_DIR}}
 
 # Execute the dimmer script in the background if it is installed and executable
-DIMMER_SCRIPT="$SCRIPTS_DIR/startdimmer.sh"
+DIMMER_SCRIPT="$SCRIPTS_DIR/startdimmer.py"
 if [[ -x "$DIMMER_SCRIPT" ]]; then
     "$DIMMER_SCRIPT" &
 fi

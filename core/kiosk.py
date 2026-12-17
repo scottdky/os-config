@@ -206,13 +206,25 @@ class ScreenDimmerOperation(OperationBase):
 
             # Stage the dimmer script
             targetScriptsDir = targetUser.home / 'bin' / 'scripts'
-            targetScript = f"{targetScriptsDir}/startdimmer.sh"
+            targetScript = f"{targetScriptsDir}/startdimmer.py"
 
             changed |= mgr.ensure_directory(targetUser.home / 'bin', owner=targetUser, mode='0755')
             changed |= mgr.ensure_directory(targetScriptsDir, owner=targetUser, mode='0755')
 
-            srcScript = Path(__file__).resolve().parent / 'resources' / 'startdimmer.sh'
+            srcScript = Path(__file__).resolve().parent / 'resources' / 'startdimmer.py'
             changed |= mgr.install_file(srcScript, targetScript, owner=targetUser, mode='0755')
+
+            # Seed the user's dimmer settings without resetting later app changes.
+            # Retain existing content while ensuring the user can edit the file.
+            configDir = targetUser.home / '.config' / 'kiosk'
+            configPath = configDir / 'dimmer.json'
+            changed |= mgr.ensure_directory(configDir, owner=targetUser, mode='0755')
+            if mgr.file_metadata(configPath) is None:
+                sourceConfig = srcScript.parent / 'dimmer.json'
+                changed |= mgr.install_file(sourceConfig, configPath, owner=targetUser, mode='0644')
+            else:
+                content = mgr.run_or_raise(f'cat -- {shlex.quote(str(configPath))}', sudo=True).stdout
+                changed |= mgr.write_managed_file(configPath, content, owner=targetUser, mode='0644')
 
         except Exception as e:
             errors.append(f"Failed configuring screen dimmer: {str(e)}")

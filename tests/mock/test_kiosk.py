@@ -89,7 +89,7 @@ def test_screen_dimmer_operation(mock_manager):
 
     # Read real resource
     base_path = Path('core/resources')
-    startdimmer_data = (base_path / 'startdimmer.sh').read_text(encoding='utf-8')
+    startdimmer_data = (base_path / 'startdimmer.py').read_text(encoding='utf-8')
 
     original_run = mock_manager.run
     def mock_run(command, sudo=False):
@@ -102,7 +102,9 @@ def test_screen_dimmer_operation(mock_manager):
     record = op.apply(mock_manager, {})
 
     assert record.changed is True
-    assert mock_manager.read_file("/home/pi/bin/scripts/startdimmer.sh") == startdimmer_data
+    assert mock_manager.read_file("/home/pi/bin/scripts/startdimmer.py") == startdimmer_data
+    assert mock_manager.read_file('/home/pi/.config/kiosk/dimmer.json') == (
+        base_path / 'dimmer.json').read_text(encoding='utf-8')
 
     # Idempotency
     def mock_run_installed(command, sudo=False):
@@ -114,3 +116,10 @@ def test_screen_dimmer_operation(mock_manager):
     record2 = op.apply(mock_manager, {})
     assert record2.changed is False
     assert not record2.errors
+
+    # Reinstallation must preserve settings saved by the application.
+    customSettings = '{"brightness_percent": 25, "timeout_seconds": 120}\n'
+    mock_manager.write_file('/home/pi/.config/kiosk/dimmer.json', customSettings)
+    record3 = op.apply(mock_manager, {})
+    assert not record3.errors
+    assert mock_manager.read_file('/home/pi/.config/kiosk/dimmer.json') == customSettings

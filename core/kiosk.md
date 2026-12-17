@@ -29,6 +29,24 @@ root-owned. The rendered service uses the selected username and `/run/user/<UID>
 and the startup script uses the selected home. No desktop UID is copied into the image.
 Screen dimmer adds the same account to `video` only when membership is missing.
 
+## Screen dimmer settings
+
+`kiosk.screendimmer` installs `startdimmer.py` under the selected user's
+`~/bin/scripts`, and seeds `~/.config/kiosk/dimmer.json` from
+`core/resources/dimmer.json`. The JSON file belongs to that user with mode `0644`.
+Reinstallation preserves existing settings while repairing ownership and mode.
+
+The defaults are `brightness_percent: 15` and `timeout_seconds: 300`. The Python
+script checks the JSON every second and restarts its `swayidle` process when the
+settings change. A timeout of zero disables dimming and restores full brightness.
+Invalid settings retain the previous values; startup uses defaults if necessary.
+The app should save valid JSON atomically and use its ro/rw handling when changing
+this file on a read-only root filesystem.
+
+The kiosk launcher starts the Python script in the background. If `swayidle`
+exits unexpectedly, the script logs the failure and exits; restart kiosk to start
+the dimmer again. Touch wake-up and backlight access still require Pi testing.
+
 ## Implementing the Webserver Plugin
 
 A future plugin must provision the actual webserver codebase, manage its dependencies, and configure its own systemd service. The `kiosk` operation no longer manages a shared `webserver.service`.

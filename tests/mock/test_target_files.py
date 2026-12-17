@@ -222,13 +222,17 @@ def test_kiosk_and_dimmer_render_target_account_and_repair_ownership(mock_manage
     record = dimmer.apply(mock_manager, {'user': 'operator'})
     assert record.changed and not record.errors
     assert 'video' in mock_manager.memberships['operator']
-    for name, mode in [('startkiosk.sh', 0o755), ('startdimmer.sh', 0o755), ('loading.html', 0o644)]:
+    for name, mode in [('startkiosk.sh', 0o755), ('startdimmer.py', 0o755), ('loading.html', 0o644)]:
         assert mock_manager.file_metadata(targetUser.home / 'bin/scripts' / name) == FileMetadata(2101, 3102, mode)
+    configPath = targetUser.home / '.config/kiosk/dimmer.json'
+    assert mock_manager.file_metadata(configPath) == FileMetadata(2101, 3102, 0o644)
     repeated = dimmer.apply(mock_manager, {'user': 'operator'})
     assert not repeated.changed and not repeated.errors
-    mock_manager.fileOwners[str(targetUser.home / 'bin/scripts/startdimmer.sh')] = (0, 0)
+    mock_manager.fileOwners[str(targetUser.home / 'bin/scripts/startdimmer.py')] = (0, 0)
+    mock_manager.fileOwners[str(configPath)] = (0, 0)
     repaired = dimmer.apply(mock_manager, {'user': 'operator'})
     assert repaired.changed and not repaired.errors
+    assert mock_manager.file_metadata(configPath) == FileMetadata(2101, 3102, 0o644)
 
 
 def test_readonly_uses_selected_account_for_prompt_and_sudoers(mock_manager, monkeypatch, targetUser):

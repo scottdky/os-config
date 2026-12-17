@@ -172,7 +172,7 @@ kiosk:
   loading_text: "System Starting..."  # Used only with loading_style: text.
   # A local web application must be provisioned separately for the browser.
   # user: pi  # Optional override of target.user for kiosk and screendimmer.
-  # Screen-dimmer timings are currently fixed in its script.
+  # Dimmer settings: ~/.config/kiosk/dimmer.json (seeded from core/resources).
 
 mount_usb: {}  # No settings; select the exact operation name "Mount USB Service".
 readonly: {}   # Optional user override; offline only. Apply after other customization.
