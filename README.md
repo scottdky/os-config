@@ -633,6 +633,29 @@ image, and SD-card targets. The older low-level `put`, `write_file`, and `append
 methods retain their existing transfer behavior; use the managed helpers when
 ownership must be controlled.
 
+To execute a program as that account, use the shared manager helper:
+
+```python
+targetUser = mgr.resolve_user(configs.get('user'))
+result = mgr.run_as_user(targetUser, 'git', 'pull', '--ff-only', cwd='~/bin/myapp')
+```
+
+`run_as_user(user, *args, cwd=None, env=None, check=True)` accepts a `TargetUser`
+or a target username. Pass the program and its arguments separately; they are
+quoted as literal arguments, not interpreted as shell syntax. The helper sets
+the target account's `HOME` and a predictable `PATH`. Optional `env` values
+override or extend these defaults. Failures raise `CommandExecutionError` unless
+`check=False`, which returns the command result for inspection.
+
+The helper uses the concrete manager's existing `run(..., sudo=True)` method.
+Root switches accounts with `runuser`, then the program runs as the selected
+user. On images and SD cards, this happens inside the existing chroot/QEMU
+environment using the target's accounts. No additional runtime mounts are added;
+operations needing downloads still use `mgr.network_access()`. Tests mock local,
+SSH, image, and SD-card execution; actual commands under QEMU still need target
+integration testing. Git-specific environment settings belong to the calling
+operation rather than the manager.
+
 ### Orchestration YAML Shapes
 
 Preferred shape:

@@ -243,6 +243,38 @@ class BaseManager:
                                              desiredMode if desiredMode is not None else 0o755))
         return True
 
+    def ensure_symlink(self, link: str | PurePosixPath, target: str | PurePosixPath, *, owner: TargetUser) -> bool:
+        """Create a target-side symbolic link without replacing existing content.
+
+        Args:
+            link: Location of the link, absolute or relative to the user's home with ~/.
+            target: Absolute destination, or ~/ path, to store in the link.
+            owner: Target account that creates the link.
+
+        Returns:
+            bool: True if created; False if the exact requested link already exists.
+        """
+        link = self.target_path(link, owner)
+        target = self.target_path(target, owner)
+        quotedLink = shlex.quote(str(link))
+
+        # readlink returns the destination stored in a symbolic link, even a broken one.
+        existing = self.run(f'readlink -- {quotedLink}', sudo=True)
+        if existing.returnCode == 0 and existing.stdout.rstrip('\n') == str(target):
+            return False
+
+        # Both checks must pass: no ordinary file/directory (-e), and no symlink (-L).
+        # Checking links separately prevents overwriting a broken link.
+        absent = self.run(f'test ! -e {quotedLink} && test ! -L {quotedLink}', sudo=True)
+        if absent.returnCode != 0:
+            raise ValueError(f'{link} already exists and is not a link to {target}; migrate it first.')
+
+        # Create the parent if needed, then the symbolic link as the target user.
+        # -s means symbolic; -T prevents treating an existing directory as a container.
+        self.ensure_directory(link.parent, parentOwner=owner)
+        self.run_as_user(owner, 'ln', '-sT', '--', target, link)
+        return True
+
     def write_managed_file(self, path: str | PurePosixPath, content: str, *, owner: TargetUser | str | None = None,
                            group: str | None = None, mode: str | None = None, executable: bool = False,
                            append: bool = False, parentOwner: TargetUser | None = None,
@@ -529,6 +561,49 @@ class BaseManager:
         if commandResult.returnCode != 0:
             raise CommandExecutionError(command, sudo, commandResult, errorPrefix)
         return commandResult
+
+    def run_as_user(self, user: TargetUser | str, *args: str | PurePosixPath,
+                    cwd: str | PurePosixPath | None = None, env: dict[str, str] | None = None,
+                    check: bool = True) -> CommandResult:
+        """Execute command arguments as an account on the target.
+
+        Calls the concrete manager's run method, so account switching happens
+        inside SSH or the image/SD-card chroot, never on the preparation host.
+
+        Args:
+            user: Resolved target account, or a name to resolve on the target.
+            args: Program and separate arguments; shell syntax is treated literally.
+            cwd: Optional absolute target directory or ~/ path.
+            env: Optional environment values overriding the default HOME and PATH.
+            check: Raise CommandExecutionError on failure; False returns the result.
+
+        Returns:
+            CommandResult: Output and exit status from the target command.
+        """
+        # Resolve names using the target account database, not the host's users.
+        if isinstance(user, str):
+            user = self.resolve_user(user)
+        if not args:
+            raise ValueError('run_as_user requires a program and optional arguments.')
+
+        # Quote individual arguments and change directory inside the target shell.
+        command = shlex.join(str(arg) for arg in args)
+        if cwd is not None:
+            directory = self.target_path(cwd, user)
+            command = f'cd {shlex.quote(str(directory))} && exec {command}'
+
+        # Supply the target home and a predictable command search path.
+        environment = {'HOME': str(user.home), 'PATH': '/usr/local/bin:/usr/bin:/bin'}
+        environment.update(env or {})
+        for name in environment:
+            if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name):
+                raise ValueError(f'Invalid environment variable name: {name!r}')
+        assignments = [f'{name}={value}' for name, value in environment.items()]
+
+        # Root performs the account switch; the requested program runs as that user.
+        command = shlex.join(['runuser', '-u', user.name, '--', 'env', *assignments,
+                             '/bin/sh', '-c', command])
+        return self.run_or_raise(command, sudo=True) if check else self.run(command, sudo=True)
 
     def exists(self, remotePath: str) -> bool:
         """Check if file/directory exists"""
