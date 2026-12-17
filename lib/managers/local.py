@@ -15,10 +15,8 @@ class LocalManager(BaseManager):
 
     def run(self, command: str, sudo: bool = False) -> CommandResult:
         """Execute a command on localhost"""
-        commandResult = self.run_local(command, sudo=sudo)
-        if commandResult.returnCode != 0:
-            print(f"Error: {commandResult.stderr}")
-        return commandResult
+        # Probes may legitimately return nonzero; leave interpretation to the caller.
+        return self.run_local(command, sudo=sudo)
 
     def exists(self, remotePath: str) -> bool:
         """Check if local file/directory exists"""

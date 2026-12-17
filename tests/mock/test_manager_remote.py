@@ -218,8 +218,14 @@ def test_ssh_manager_write_file(ssh_manager, monkeypatch):
     calls = []
     monkeypatch.setattr(ssh_manager, 'run', lambda cmd, sudo=False: calls.append((cmd, sudo)) or CommandResult("","",0))
 
-    ssh_manager.sftp = type('obj', (), {'put': lambda self, s, d: None})()
+    from unittest.mock import MagicMock
+    ssh_manager.sftp = MagicMock()
+    destination = ssh_manager.sftp.open.return_value.__enter__.return_value
     ssh_manager.write_file('/path', 'content', sudo=True)
     move = next(shlex.split(cmd) for cmd, sudo in calls if cmd.startswith('mv ') and sudo)
     assert move[:2] == ['mv', '--']
     assert move[2].startswith('/tmp/os-config-') and move[3] == '/path'
+    assert ssh_manager.sftp.open.call_args.args[1] == 'wx'
+    assert destination.method_calls[0].args == (0o600,)
+    assert destination.method_calls[0][0] == 'chmod'
+    destination.write.assert_called_once_with(b'content')

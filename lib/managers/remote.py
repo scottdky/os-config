@@ -2,6 +2,7 @@
 
 import os
 import shlex
+import shutil
 import socket
 from uuid import uuid4
 
@@ -64,8 +65,8 @@ class SSHManager(BaseManager):
         output = stdout.read().decode()
         error = stderr.read().decode()
 
-        if exit_status != 0:
-            print(f"Error: {error}")
+        # The caller decides whether a nonzero status is an expected probe result
+        # or a failure. run_or_raise and operation reports surface real failures.
         return CommandResult(output, error, exit_status)
 
     def exists(self, remotePath: str) -> bool:
@@ -80,8 +81,12 @@ class SSHManager(BaseManager):
         """Upload file to remote host"""
         if sudo:
             tempPath = f'/tmp/os-config-{uuid4().hex}'
-            self.sftp.put(localPath, tempPath)
             try:
+                # Restrict the empty temporary file before uploading sensitive contents.
+                with self.sftp.open(tempPath, 'wx') as destination:
+                    destination.chmod(0o600)
+                    with open(localPath, 'rb') as source:
+                        shutil.copyfileobj(source, destination)
                 self.run_or_raise(f'mv -- {shlex.quote(tempPath)} {shlex.quote(remotePath)}', sudo=True)
             finally:
                 self.run(f'rm -f -- {shlex.quote(tempPath)}')

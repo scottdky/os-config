@@ -452,6 +452,7 @@ def _print_report(report: OperationRunReport) -> None:
         for record in records:
             if record.changed:
                 print(f"- {record.operationName}: {record.summary()}")
+    if any(not record.changed for record in records):
         print("These operations did not result in any changes:")
         for record in records:
             if not record.changed:
