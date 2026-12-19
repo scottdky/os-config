@@ -109,14 +109,14 @@ class RtcOperation(OperationBase):
 
         print("Setting up RTC...")
 
-        # Install required tools
+        # Install required tools; util-linux-extra provides hwclock on Trixie.
         with mgr.network_access():
             pkgResult = mgr.run(
-                'DEBIAN_FRONTEND=noninteractive apt-get install -y i2c-tools chrony',
+                'DEBIAN_FRONTEND=noninteractive apt-get install -y i2c-tools chrony util-linux-extra',
                 sudo=True
             )
         if pkgResult.returnCode != 0:
-            errors.append(f"Failed to install i2c-tools/chrony: {pkgResult.stderr.strip()}")
+            errors.append(f"Failed to install i2c-tools/chrony/util-linux-extra: {pkgResult.stderr.strip()}")
 
         # Enable I2C in boot configuration
         bootConfigPath = mgr.get_boot_file_path('config.txt')

@@ -9,7 +9,14 @@
 </style>
 <script>
   const check = setInterval(() => {
-    fetch('http://localhost').then(r => { if(r.ok) { clearInterval(check); window.location.replace('http://localhost'); } }).catch(e => e);
+    // A local file cannot read a cross-origin HTTP response.
+    // Any HTTP response means the server is reachable; network failures retry.
+    fetch('http://localhost', { mode: 'no-cors', cache: 'no-store' })
+      .then(() => {
+        clearInterval(check);
+        window.location.replace('http://localhost');
+      })
+      .catch(() => {});
   }, 500);
 </script>
 </head><body><div class="spinner"></div></body></html>

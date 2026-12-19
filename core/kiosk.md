@@ -6,7 +6,7 @@ When using the `kiosk` operation, the system is configured to launch a Wayland-b
 
 The kiosk setup operates independently of the webserver. When the interface (`kiosk.service`) boots, it initially displays a local HTML loading screen (`loading.html`) rather than pointing directly to `http://localhost`.
 
-This loading screen runs a JavaScript polling loop that continuously checks `http://localhost` for a response. Once the local webserver binds to port 80 and returns a successful response, the browser seamlessly redirects to the actual web application.
+This loading screen polls `http://localhost` until the server responds, then redirects to the web application. The request uses `no-cors` because the loading page is a local file. It detects reachability, not application health: any HTTP response, including an error page, triggers navigation. Connection failures leave the loading screen in place and retry.
 
 ### Customizing the Loading Screen
 

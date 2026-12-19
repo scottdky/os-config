@@ -64,7 +64,7 @@ class KioskOperation(OperationBase):
         # We also fetch git, screen, etc from the old requirements just in case
         packages = [
             'cage',
-            'chromium-browser',
+            'chromium',
             # 'xcursor-transparent-theme',
             'git',
             'libavahi-compat-libdnssd1',

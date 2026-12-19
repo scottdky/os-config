@@ -9,7 +9,7 @@ if [[ -x "$DIMMER_SCRIPT" ]]; then
 fi
 
 # Launch Chromium, replacing the bash process
-exec /usr/bin/chromium-browser "file://$SCRIPTS_DIR/loading.html" \
+exec /usr/bin/chromium "file://$SCRIPTS_DIR/loading.html" \
     --kiosk \
     --start-fullscreen \
     --no-sandbox \

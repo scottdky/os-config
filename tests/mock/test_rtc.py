@@ -23,7 +23,7 @@ def test_rtc_apply_success(mock_manager):
     assert record.changed is True
 
     # Check that apt-get ran
-    assert any("apt-get install -y i2c-tools chrony" in cmd for cmd, _ in mock_manager.run_history)
+    assert any("apt-get install -y i2c-tools chrony util-linux-extra" in cmd for cmd, _ in mock_manager.run_history)
     # Check new config state
     config_txt = mock_manager.read_file('/boot/firmware/config.txt')
     assert 'dtparam=i2c_arm=on' in config_txt

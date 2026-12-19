@@ -9,15 +9,12 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y plymouth plymouth-themes
 
-# Register plymouth alternative themes
+# Select the theme Plymouth includes in the boot image.
 THEME_DIR="/usr/share/plymouth/themes/custom-splash"
 
 if [ -f "$THEME_DIR/custom-splash.plymouth" ]; then
-    update-alternatives --install /usr/share/plymouth/themes/default.plymouth default.plymouth "$THEME_DIR/custom-splash.plymouth" 100
-    update-alternatives --set default.plymouth "$THEME_DIR/custom-splash.plymouth"
-
-    echo "Rebuilding initramfs..."
-    update-initramfs -u
+    echo "Selecting custom-splash and rebuilding initramfs..."
+    plymouth-set-default-theme -R custom-splash
 else
     echo "Plymouth theme files not found in $THEME_DIR" >&2
     exit 1
