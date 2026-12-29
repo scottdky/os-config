@@ -7,7 +7,7 @@ from lib.managers.remote import SSHManager
 from lib.managers.base import CommandExecutionError, CommandResult
 import paramiko
 import socket
-from core.deployment import DEPLOYMENT_HOLD_PATH, DeploymentFinalizeOperation
+from core.deployment import DEPLOYMENT_HOLD_PATH
 
 @pytest.fixture
 def ssh_manager(monkeypatch):
@@ -64,7 +64,7 @@ def test_ssh_manager_connect(ssh_manager, monkeypatch):
 
 
 @pytest.mark.parametrize('password', [None, 'pi-test-password'])
-def test_finalize_over_ssh_only_removes_marker(ssh_manager, monkeypatch, password):
+def test_remove_file_over_ssh_with_sudo(ssh_manager, monkeypatch, password):
     if password is not None:
         ssh_manager.connect_kwargs['password'] = password
     files = {DEPLOYMENT_HOLD_PATH}
@@ -97,10 +97,7 @@ def test_finalize_over_ssh_only_removes_marker(ssh_manager, monkeypatch, passwor
     monkeypatch.setattr(ssh_manager.client.sftp_mock, 'stat', stat, raising=False)
     monkeypatch.setattr(ssh_manager.client, 'exec_command', exec_command)
     with ssh_manager as manager:
-        operation = DeploymentFinalizeOperation()
-        assert operation.is_manager_compatible(manager) == (True, '')
-        assert operation.apply(manager, {}).changed
-        assert not operation.apply(manager, {}).changed
+        manager.run_or_raise(f'rm -- {DEPLOYMENT_HOLD_PATH}', sudo=True)
 
     assert not files
     assert len(commands) == 1
@@ -173,7 +170,7 @@ def test_ssh_sudo_password_only_goes_to_stdin(ssh_manager, monkeypatch, capsys):
     (None, 'sudo: a password is required\n'),
     ('wrong-password', 'sudo: no password was provided\nsudo: 1 incorrect password attempt\n'),
 ])
-def test_finalize_ssh_sudo_failure_reports_error(
+def test_remove_file_ssh_sudo_failure_reports_error(
         ssh_manager, monkeypatch, password, error):
     if password is not None:
         ssh_manager.connect_kwargs['password'] = password
@@ -198,7 +195,8 @@ def test_finalize_ssh_sudo_failure_reports_error(
     monkeypatch.setattr(ssh_manager.client, 'exec_command', exec_command)
     with ssh_manager as manager:
         with pytest.raises(CommandExecutionError, match='Could not remove deployment hold marker') as exc:
-            DeploymentFinalizeOperation().apply(manager, {})
+            manager.run_or_raise(f'rm -- {DEPLOYMENT_HOLD_PATH}', sudo=True,
+                                 errorPrefix='Could not remove deployment hold marker')
 
     assert error.strip() in str(exc.value)
 

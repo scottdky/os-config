@@ -82,9 +82,3 @@ orchestrations:
   read_only:
     # Stage read-only setup after other customization.
     readonly: [readonly]
-
-  # Run after preparation, on an image/card or a running Pi (local or SSH).
-  # Removes /etc/os-config/hold-deployment, allowing expansion and read-only
-  # activation on the next boot. Reports if the marker is already absent.
-  finalize_readonly:
-    deployment: [finalize]

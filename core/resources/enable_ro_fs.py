@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply final read-only boot settings, then reboot the prepared Raspberry Pi."""
+"""Save read-only settings; the first-boot completion service requests the reboot."""
 
 import sys
 import subprocess
@@ -72,10 +72,7 @@ def enable_ro() -> None:
     print("Disabling enable-ro-fs.service...")
     subprocess.run(["systemctl", "disable", "enable-ro-fs.service"], check=True)
 
-    # Services started during this writable boot may hold root files open for
-    # writing. A normal reboot closes them and applies the saved mount settings.
-    print("Read-only boot settings saved. Rebooting into read-only mode...", flush=True)
-    subprocess.run(["systemctl", "reboot", "--no-block"], check=True)
+    print("Read-only boot settings saved.", flush=True)
 
 if __name__ == "__main__":
     enable_ro()

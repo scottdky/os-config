@@ -20,11 +20,8 @@ else
     exit 1
 fi
 
-# Clean up / self-disable
+# Keep the service available for the first-boot completion dependency.
 systemctl disable splashscreen_install.service || true
-rm -f /usr/local/bin/splashscreen_install.sh
-rm -f /etc/systemd/system/splashscreen_install.service
-systemctl daemon-reload
 
 echo "Plymouth Splashscreen installation completed."
 exit 0

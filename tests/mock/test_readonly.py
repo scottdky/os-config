@@ -52,13 +52,13 @@ def test_readonly_operation(mock_manager):
 
     assert record.changed is True
     assert not record.errors
-    assert 'finalize_readonly' in record.currentState
+    assert 'automatic first-boot' in record.currentState
 
-    # Stage the read-only service, but hold its execution during preparation.
+    # Stage automatic read-only setup while applications remain held.
     assert mock_manager.exists(DEPLOYMENT_HOLD_PATH)
     assert mock_manager.read_file('/boot/firmware/cmdline.txt') == 'console=tty1 rootwait\n'
     serviceContent = mock_manager.read_file('/etc/systemd/system/enable-ro-fs.service')
-    assert f'ConditionPathExists=!{DEPLOYMENT_HOLD_PATH}' in serviceContent
+    assert f'ConditionPathExists={DEPLOYMENT_HOLD_PATH}' in serviceContent
 
     swapConfig = configparser.ConfigParser()
     swapConfig.read_string(mock_manager.read_file('/etc/rpi/swap.conf.d/99-os-config-readonly.conf'))
@@ -248,11 +248,10 @@ def test_readonly_stops_after_expansion_failure():
     assert runMock.call_count == 2
 
 
-@pytest.mark.parametrize('failedStep', [None, 'disable', 'reboot'])
-def test_readonly_transition_disables_service_then_requests_reboot(failedStep, capsys):
+@pytest.mark.parametrize('failedStep', [None, 'disable'])
+def test_readonly_transition_disables_service_without_rebooting(failedStep, capsys):
     transitionCommands = {
         'disable': ['systemctl', 'disable', 'enable-ro-fs.service'],
-        'reboot': ['systemctl', 'reboot', '--no-block'],
     }
     commands = []
 
@@ -275,8 +274,9 @@ def test_readonly_transition_disables_service_then_requests_reboot(failedStep, c
             assert 'Transition complete.' not in capsys.readouterr().out
         else:
             enable_ro_fs.enable_ro()
-            assert commands[-2:] == list(transitionCommands.values())
-            assert 'Rebooting into read-only mode...' in capsys.readouterr().out
+            assert commands[-1] == transitionCommands['disable']
+            assert 'Read-only boot settings saved.' in capsys.readouterr().out
+    assert not any('reboot' in command for command in commands)
     assert not any(command[0] == 'mount' for command in commands)
 
 

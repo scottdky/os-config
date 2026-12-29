@@ -178,8 +178,7 @@ mount_usb: {}  # No settings; select the exact operation name "Mount USB Service
 readonly: {}   # Optional user override; offline only. Apply after other customization.
 
 partition:
-  # Offline images/cards only. Holds automatic expansion until finalize_readonly
-  # removes /etc/os-config/hold-deployment. The next boot expands the final
+  # Offline images/cards only. The first boot automatically expands the final
   # partition to fill the card; that partition must use ext4.
   # Images grow automatically to fit the layout; cards must have enough capacity.
   # Only the last existing partition can grow. size_mb is the amount to add;
@@ -206,7 +205,7 @@ partition:
 orchestrations:
   # Select one recipe in install.py. Entries run in the order listed.
   # In a combined recipe, put partition work first and read-only setup last.
-  # The built-in finalize_readonly recipe removes the deployment hold marker.
+  # First-boot setup removes the hold marker and reboots automatically.
 
   # Overrides the built-in recipe; keeps the existing pi account name.
   basic_pi:

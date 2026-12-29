@@ -3,7 +3,7 @@
 
 Configures Raspberry Pi OS to mount as Readonly at boot. Leaves
 an initialization script that applies the RO flags on the next boot
-after finalize_readonly removes the deployment hold marker, then reboots.
+on first boot, before automatic completion removes the hold marker and reboots.
 """
 import sys
 import os
@@ -15,7 +15,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1])) # PROJECT_ROOT
 from lib.managers import BaseManager, TargetUser
 from lib.operations import OperationBase, OperationLogRecord, OperationPipeline
 from lib.fstab import Fstab
-from core.deployment import prepare_deployment
+from core.deployment import prepare_deployment, install_first_boot_task
 
 
 class ReadonlyOperation(OperationBase):
@@ -295,6 +295,7 @@ fi
                                targetName='multi-user.target', sudo=True)
             changed = True
 
+        changed |= install_first_boot_task(mgr, 'enable-ro-fs.service')
         return changed
 
     def apply(self, mgr: BaseManager, configs: dict[str, Any]) -> OperationLogRecord:
@@ -325,7 +326,7 @@ fi
             errors.append(f"Failed configuring read-only pre-requisites: {str(e)}")
 
         currentState = (
-            "Read-only setup staged; run finalize_readonly after preparation."
+            "Read-only setup staged for automatic first-boot completion and reboot."
             if not errors else "Read-Only configuration failed."
         )
 

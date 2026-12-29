@@ -28,6 +28,7 @@ from typing import Any
 
 # pylint: disable=wrong-import-position
 sys.path.append(str(Path(__file__).resolve().parents[1])) # PROJECT_ROOT
+from core.deployment import install_first_boot_task
 from lib.managers import BaseManager
 from lib.operations import OperationBase, OperationLogRecord, OperationAbortedError, OperationPipeline
 from lib.cmdline import Cmdline, loadCmdlineFile, saveCmdlineFile
@@ -178,6 +179,7 @@ splash_sprite.SetY(Window.GetHeight() / 2 - splash_image.GetHeight() / 2);
         mgr.systemd_disable('splashscreen_install.service', targetName='sysinit.target', sudo=True)
         mgr.systemd_enable('splashscreen_install.service', servicePath=tgtService,
                            targetName='multi-user.target', sudo=True)
+        install_first_boot_task(mgr, 'splashscreen_install.service')
 
         return OperationLogRecord(self.name, changed=True, previousState=originalCmdlineStr, currentState="Staged Plymouth configuration for first-boot")
 

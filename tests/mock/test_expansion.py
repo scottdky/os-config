@@ -76,13 +76,14 @@ def test_staging_expansion_installs_tools_and_service_without_running_it(mock_ma
 
     assert install_expansion_service(mock_manager, 4) is True
     serviceText = mock_manager.read_file('/etc/systemd/system/os-config-expand.service')
-    assert f'ConditionPathExists=!{DEPLOYMENT_HOLD_PATH}' in serviceText
+    assert f'ConditionPathExists={DEPLOYMENT_HOLD_PATH}' in serviceText
     assert 'Before=enable-ro-fs.service' in serviceText
     assert '/usr/local/bin/expand_filesystem.py 4\n' in serviceText
     assert [call.args[0] for call in installPackage.call_args_list] == ['cloud-guest-utils', 'e2fsprogs']
-    enableService.assert_called_once_with(
+    enableService.assert_any_call(
         'os-config-expand.service', servicePath='/etc/systemd/system/os-config-expand.service',
         targetName='multi-user.target', sudo=True,
     )
+    monkeypatch.setattr(mock_manager, 'systemd_is_enabled', Mock(return_value=True))
     assert install_expansion_service(mock_manager, 4) is False
     assert not any(command.startswith(('growpart ', 'resize2fs ')) for command, _ in mock_manager.run_history)

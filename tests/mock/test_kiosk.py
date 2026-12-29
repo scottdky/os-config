@@ -39,6 +39,7 @@ def test_kiosk_operation(mock_manager):
     assert 'XCURSOR_THEME' not in kiosk_service_data
     assert mock_manager.read_file("/home/pi/bin/scripts/loading.html") == loading_spinner_data
     assert mock_manager.read_file("/home/pi/bin/scripts/startkiosk.sh") == startkiosk_data
+    assert any('systemctl enable kiosk.service' in cmd for cmd, _ in mock_manager.run_history)
 
     # Test loading style 'text' substitution logic
     record_text = op.apply(mock_manager, {'loading_style': 'text', 'loading_text': 'System Online!'})

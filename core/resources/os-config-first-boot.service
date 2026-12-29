@@ -1,0 +1,11 @@
+[Unit]
+Description=Complete OS setup and reboot before starting applications
+ConditionPathExists=/etc/os-config/hold-deployment
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -u /usr/local/bin/complete_first_boot.py
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

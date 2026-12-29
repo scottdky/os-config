@@ -1,6 +1,9 @@
 [Unit]
 Description=Kiosk Wayland Session
-After=multi-user.target graphical.target
+After=systemd-user-sessions.service plymouth-quit-wait.service os-config-first-boot.service
+# Setup holds applications until the reboot, even after its persistent marker is removed.
+ConditionPathExists=!/etc/os-config/hold-deployment
+ConditionPathExists=!/run/os-config-setup-boot
 
 [Service]
 User={{USER}}
@@ -15,4 +18,4 @@ ExecStart=/usr/bin/cage -d -- "{{STARTKIOSK}}"
 StandardError=journal
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target

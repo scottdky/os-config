@@ -2,7 +2,7 @@
 Description=Expand the final partition on deployment boot
 After=local-fs.target
 Before=enable-ro-fs.service
-ConditionPathExists=!/etc/os-config/hold-deployment
+ConditionPathExists=/etc/os-config/hold-deployment
 
 [Service]
 Type=oneshot

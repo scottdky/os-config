@@ -1,6 +1,6 @@
 [Unit]
 Description=Plymouth Splashscreen Installation on First Boot
-After=network-online.target
+After=network-online.target os-config-expand.service
 Wants=network-online.target
 Before=enable-ro-fs.service
 

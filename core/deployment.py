@@ -1,24 +1,20 @@
-"""Hold image deployment during preparation, then finalize by removing the marker."""
+"""Stage automatic first-boot setup and hold applications until the next boot."""
 
 from pathlib import Path
-from typing import Any
 
 from lib.cmdline import Cmdline
 from lib.managers import BaseManager
-from lib.operations import OperationBase, OperationLogRecord
 
 
 DEPLOYMENT_HOLD_PATH = '/etc/os-config/hold-deployment'
 
 DEPLOYMENT_HOLD_TEXT = """\
-Deployment is on hold while this image is being prepared.
+First-boot setup is pending.
 
-While this file exists, postpone final filesystem expansion
-and read-only activation. Other preparation scripts may run.
-
-After preparation, shut down the Pi and capture the image.
-Run install.py against the captured image and select
-finalize_readonly to remove this file.
+Scale and the kiosk stay stopped while this file exists.
+The first boot completes the installed setup tasks, saves any requested
+read-only settings, removes this file, and automatically reboots.
+If setup fails, this file remains so the next boot can retry.
 
 Only the file's presence matters; its contents are explanatory.
 """
@@ -60,8 +56,32 @@ def prepare_deployment(mgr: BaseManager) -> bool:
     return changed
 
 
+def install_first_boot_task(mgr: BaseManager, serviceName: str) -> bool:
+    """Require an installed setup task before completing first boot and rebooting."""
+    changed = create_deployment_hold(mgr)
+    resourceDir = Path(__file__).resolve().parent / 'resources'
+    for name, target in (
+        ('complete_first_boot.py', '/usr/local/bin/complete_first_boot.py'),
+        ('os-config-first-boot.service', '/etc/systemd/system/os-config-first-boot.service'),
+    ):
+        changed |= mgr.write_managed_file(target, (resourceDir / name).read_text(), owner='root', mode='0644')
+
+    # Each selected operation registers itself; unselected tasks are not required.
+    dependency = f'[Unit]\nRequires={serviceName}\nAfter={serviceName}\n'
+    changed |= mgr.write_managed_file(
+        f'/etc/systemd/system/os-config-first-boot.service.d/{serviceName}.conf',
+        dependency, owner='root', mode='0644')
+    if not mgr.systemd_is_enabled('os-config-first-boot.service', sudo=True):
+        if not mgr.systemd_enable('os-config-first-boot.service',
+                                  servicePath='/etc/systemd/system/os-config-first-boot.service',
+                                  targetName='multi-user.target', sudo=True):
+            raise RuntimeError('Could not enable automatic first-boot completion.')
+        changed = True
+    return changed
+
+
 def install_expansion_service(mgr: BaseManager, partitionNumber: int) -> bool:
-    """Stage expansion of the final partition without executing it during preparation.
+    """Stage expansion of the final partition on the first boot.
 
     Installs growpart and resize2fs through the existing package manager using
     the current minimal chroot profile. Actual disk expansion runs on the Pi.
@@ -90,37 +110,5 @@ def install_expansion_service(mgr: BaseManager, partitionNumber: int) -> bool:
     if not mgr.systemd_enable('os-config-expand.service', servicePath=servicePath,
                               targetName='multi-user.target', sudo=True):
         raise RuntimeError('Could not enable the deployment expansion service.')
+    changed |= install_first_boot_task(mgr, 'os-config-expand.service')
     return changed or not wasEnabled
-
-
-class DeploymentFinalizeOperation(OperationBase):
-    """Allow installed deployment scripts to run on the target's next boot."""
-
-    def __init__(self) -> None:
-        super().__init__(moduleName='deployment', name='finalize', requiredConfigs={})
-
-    def prompt_missing_values(self, mgr: BaseManager, configsToPrompt: dict[str, Any],
-                              allConfigs: dict[str, Any]) -> dict[str, Any]:
-        """No settings are needed to remove the marker."""
-        return {}
-
-    def apply(self, mgr: BaseManager, configs: dict[str, Any]) -> OperationLogRecord:
-        """Remove the marker, or report its absence without treating it as an error.
-
-        Works through any manager, including local and SSH connections to a
-        running Pi. Installed deployment scripts run on the next boot.
-        """
-        markerPresent = mgr.exists(DEPLOYMENT_HOLD_PATH)
-        if markerPresent:
-            mgr.run_or_raise(f'rm -- {DEPLOYMENT_HOLD_PATH}', sudo=True,
-                             errorPrefix='Could not remove deployment hold marker')
-            print(f'Removed {DEPLOYMENT_HOLD_PATH}. Installed deployment scripts may run on the next boot.')
-        else:
-            print(f'No deployment hold marker at {DEPLOYMENT_HOLD_PATH}. Nothing to remove.')
-
-        return OperationLogRecord(
-            operationName=self.name,
-            changed=markerPresent,
-            previousState={'markerPresent': markerPresent},
-            currentState={'markerPresent': False},
-        )

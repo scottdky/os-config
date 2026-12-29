@@ -121,8 +121,15 @@ class KioskOperation(OperationBase):
         kiosk_content_local = (kiosk_content_local.replace('{{USER}}', targetUser.name)
                                .replace('{{UID}}', str(targetUser.uid)).replace('{{STARTKIOSK}}', serviceScript))
         changed |= mgr.write_managed_file(kiosk_service_tgt, kiosk_content_local, owner='root', mode='0644')
+        # Replace old enablement links with the normal multi-user boot target.
+        for oldTarget in ('sysinit.target', 'default.target'):
+            oldLink = f'/etc/systemd/system/{oldTarget}.wants/kiosk.service'
+            if mgr.exists(oldLink):
+                mgr.run_or_raise(f'rm -- {oldLink}', sudo=True)
+                changed = True
         if not mgr.systemd_is_enabled('kiosk.service', sudo=True):
-            if not mgr.systemd_enable('kiosk.service', servicePath=kiosk_service_tgt, sudo=True):
+            if not mgr.systemd_enable('kiosk.service', servicePath=kiosk_service_tgt,
+                                      targetName='multi-user.target', sudo=True):
                 raise RuntimeError('Could not enable kiosk.service.')
             changed = True
 

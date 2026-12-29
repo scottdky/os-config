@@ -99,7 +99,6 @@ More operations can be added via plugins.
 | `readonly` | `readonly` | Read-only filesystem setup |
 | `mount_usb` | `Mount USB Service` | Automatic USB-drive mounting |
 | `core` | `partition` | Image expansion and partition layout |
-| `deployment` | `finalize` | Remove the deployment hold marker from an image, SD card, or running Pi |
 
 Most modules use a settings section with the same name. The partition operation
 is an exception: use `core: [partition]` in a recipe, but `partition:` for settings.
@@ -255,36 +254,29 @@ use WPA Personal. The saved credentials are in
 by root. Rerunning `wifi` replaces that profile. On a running Pi, `wifi` applies
 the connection immediately through `raspi-config`.
 
-### Finalizing a Prepared Image
+### Automatic First Boot
 
-The built-in `finalize_readonly` recipe runs only `deployment.finalize`. Select it
-in `install.py` against the captured image after the preparation boots finish.
-It also works on a mounted SD card or a running Pi, locally or over SSH.
-It removes `/etc/os-config/hold-deployment` from the target. If the marker is
-absent, it prints that fact and makes no change. Removing the marker does not
-execute any startup scripts immediately.
+Run the full installation against an image or SD card, then boot the Pi.
+There is no separate finalization menu step. The selected setup operations
+register their first-boot services and create `/etc/os-config/hold-deployment`.
+This file holds Scale and the kiosk, not the setup services.
 
-Partition and read-only setup create this marker with explanatory text:
+On the first boot, the final partition expands, splash setup installs Plymouth
+(the splash display software) and rebuilds the boot images, and read-only setup
+saves the mount settings. Only selected operations run. Network access is needed
+for splash package installation. The custom splash is available on the next boot.
 
-```text
-Deployment is on hold while this image is being prepared.
+`os-config-first-boot.service` requires the registered tasks to succeed, then
+removes the hold file and requests a reboot. A temporary file in `/run` keeps
+applications stopped until that reboot. On failure the persistent hold remains;
+check the setup service journals, correct the problem, and reboot to retry.
+Successful setup services disable themselves but keep their files for diagnostics.
 
-While this file exists, postpone final filesystem expansion
-and read-only activation. Other preparation scripts may run.
-
-After preparation, shut down the Pi and capture the image.
-Run install.py against the captured image and select
-finalize_readonly to remove this file.
-
-Only this file's presence matters; its contents are explanatory.
-```
-
-The read-only startup service skips activation while the marker exists.
 Both partition and read-only setup remove the standalone `resize` token from
 the target's `cmdline.txt`, disabling [PiOS Trixie's automatic partition
 expansion](https://github.com/RPi-Distro/raspberrypi-sys-mods/blob/pios/trixie/initramfs-tools/scripts/local-premount/resize_early).
 Other boot arguments are preserved, and the original file is backed up as
-`cmdline.txt.bck`. Finalization does not restore PiOS's root-partition expansion.
+`cmdline.txt.bck`. Our expansion service grows the final partition instead.
 
 Run the `partitions` recipe before preparation boots even if keeping the stock
 layout: empty partition lists still perform this preparation. New partitions
@@ -324,7 +316,7 @@ mounting and the complete Pi boot sequence still need integration testing.
 
 After partition creation, setup selects the final partition in the supported
 `/`, `/home`, `/data` order and installs `os-config-expand.service`. The final
-partition must use ext4. On the next boot after finalization, the service finds
+partition must use ext4. On the first boot, the service finds
 the running Pi's root disk, grows the selected partition with
 [growpart](https://manpages.debian.org/trixie/cloud-guest-utils/growpart.1.en.html),
 then grows its filesystem with
@@ -332,16 +324,15 @@ then grows its filesystem with
 partitions keep their preparation sizes. The service disables itself after
 success, without requesting another reboot.
 
-Read-only activation waits for expansion and stops if expansion failed. Both
-services honor the hold marker. Splash installation remains available during
-preparation. These services are enabled under `multi-user.target`, so their
+Read-only activation waits for expansion and splash setup and stops on failure.
+These services are enabled under `multi-user.target`, so their
 normal boot dependencies do not conflict with an earlier startup target.
 
-After finalization, the deployment boot finishes expansion and splash setup,
+The first boot finishes expansion and splash setup,
 saves the read-only settings for `/` and `/boot/firmware`, and automatically
 reboots once. That restart mounts both filesystems read-only from startup;
 `/home` and `/data` remain writable. The read-only service disables itself
-before requesting the restart, so subsequent boots do not repeat it.
+before the completion service requests the restart, so subsequent boots do not repeat it.
 
 The `sudo rw` and `sudo ro` commands change root and the mounted boot partition
 for the current session. They report mount failures and stop on an error. A
