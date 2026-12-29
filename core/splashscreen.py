@@ -29,6 +29,8 @@ from typing import Any
 # pylint: disable=wrong-import-position
 sys.path.append(str(Path(__file__).resolve().parents[1])) # PROJECT_ROOT
 from core.deployment import install_first_boot_task
+from lib.config import ConfigSnapshot, load_config_snapshot
+from lib.package_config import PackagePlan
 from lib.managers import BaseManager
 from lib.operations import OperationBase, OperationLogRecord, OperationAbortedError, OperationPipeline
 from lib.cmdline import Cmdline, loadCmdlineFile, saveCmdlineFile
@@ -56,6 +58,28 @@ class SplashscreenOperation(OperationBase):
     def __init__(self) -> None:
         requiredConfigs: dict[str, dict[str, Any]] = {self.IMAGE_PATH: self.REQUIRED_CONFIGS}
         super().__init__(moduleName='splashscreen', name=self.SPLASHSCREEN, requiredConfigs=requiredConfigs)
+
+    def gather_config(self, mgr: BaseManager, *, configSnapshot: ConfigSnapshot | None = None,
+                      packagePlan: PackagePlan | None = None) -> dict[str, Any]:
+        """Resolve configured image paths relative to the config supplying them."""
+        snapshot = configSnapshot if configSnapshot is not None else load_config_snapshot()
+        configs = super().gather_config(mgr, configSnapshot=snapshot, packagePlan=packagePlan)
+
+        # Prompted paths keep their usual meaning relative to the working directory.
+        # Only a nonempty path supplied by YAML needs its source directory attached.
+        configuredPath = snapshot.get_section(self.moduleName).get(self.IMAGE_PATH)
+        if not configuredPath or Path(str(configuredPath)).is_absolute():
+            return configs
+
+        # The last source supplying image_path wins, just as in the config merge.
+        # Plugin paths start at the plugin root, even when its YAML is in resources/.
+        for source in reversed(snapshot.sources):
+            section = source.values.get(self.moduleName)
+            if isinstance(section, dict) and self.IMAGE_PATH in section:
+                base = Path(source.pluginPath) if source.pluginPath else Path(source.path).parent
+                configs[self.IMAGE_PATH] = str(base / str(configuredPath))
+                break
+        return configs
 
     def prompt_missing_values(self, mgr: BaseManager, configsToPrompt: dict[str, Any], allConfigs: dict[str, Any]) -> dict[str, Any]:
         """Prompt for missing image_path config value.

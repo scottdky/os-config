@@ -1,6 +1,11 @@
 # Reference for all core operations. Copy to config.yaml and customize.
 # The installer loads config.yaml, not this example file.
-# Only the selected orchestration recipe runs.
+# Precedence: core -> plugins (alphabetical) -> root config.yaml.
+# Root values win; omit or comment a setting to inherit its value.
+# Settings do not run operations: only the selected recipe or menu operations run.
+# Ordinary plugin settings are loaded even when that plugin's operations are not
+# selected. Plugin packages contribute only when a plugin operation is selected
+# and the corresponding packages.apt or packages.pip operation runs.
 # Empty strings prompt for required values; null does not.
 # Lists replace inherited lists, except packages.apt/pip, whose lists add packages.
 # Mappings merge with inherited settings. See core/packages.md for package rules.
@@ -14,8 +19,14 @@ target:
 # Optional external plugin directories, relative to this project or absolute.
 # Loads YAML/resources and optional <plugin-name>.py operation entrypoints.
 # Replace myplugin and its path with your actual plugin name and directory.
+# myplugin is a fictional plugin name, not a built-in feature.
+# A plugin may contain only config.yaml and resources; Python code is optional.
 # plugins:
 #   myplugin: /absolute/path/to/myplugin
+# Register each plugin directory, not the parent directory containing them all.
+# A config.yaml in that parent directory is not loaded by these registrations.
+# To keep root settings in another repository, config.yaml can be a symlink to
+# that file. Relative plugin paths still start at the builder project directory.
 
 hostname:
   hostname: ""  # Prompt; Enter keeps the current hostname. Example: "workshop-pi".
@@ -66,7 +77,13 @@ packages:
   pip: []
 
 custom_files:
+  # Every recipe selecting custom_files: [files] uses this same complete list.
+  # For independently selectable lists, use <name>.file_operations instead;
+  # see core/custom_files.md for a configuration-only plugin example.
   # action: replace (default) overwrites a file; append adds a text block once.
+  # append leaves an earlier version in place when its content changes.
+  # action: block replaces text between markers identified by a stable block_id,
+  # preserving the rest of the file. Use it for settings you will update later.
   # Use content for inline text or local_source for a file on this computer.
   # Relative source paths start at the installer's working directory.
   # mode: "0644" for readable files, "0755" for executable scripts.
@@ -76,27 +93,30 @@ custom_files:
   # New system files default to root; existing system files preserve ownership.
   # Parent directories are created as needed; directory-tree copying is unsupported.
   files:
-    # Add alias - this one will uncomment the existing one that is.
+    # Maintain an alias in its own block; other lines in .bashrc are unchanged.
     - target: "~/.bashrc"
-      action: append
+      action: block
+      block_id: example.shell_aliases
       content: alias ll='ls -alF'
       mode: "0644"
 
     # Add screen configuration without replacing the account's existing .screenrc.
     # - target: "~/.screenrc"
-    #   action: append
+    #   action: block
+    #   block_id: example.screen
     #   content: |
     #     termcapinfo xterm* ti@:te@
     #     scrollback 10000
     #   mode: "0644"
 
-    # Add aliases without replacing the account's existing .bashrc.
+    # Maintain a separate alias file and a managed .bashrc block that loads it.
     # - target: "~/.bash_aliascore"
-    #   action: append
+    #   action: replace
     #   local_source: /absolute/path/to/bash_aliases.txt
     #   mode: "0644"
     # - target: "~/.bashrc"
-    #   action: append
+    #   action: block
+    #   block_id: example.alias_file
     #   content: |
     #     if [ -f ~/.bash_aliascore ]; then
     #         . ~/.bash_aliascore
@@ -128,42 +148,50 @@ custom_files:
     #   mode: "0644"
     #   enable_service: true  # Enable for boot; does not start the service now.
 
-hardware:
+# Optional board settings. Leave these commented to inherit plugin defaults.
+# To override a setting, uncomment its section header and the desired setting.
+# hardware:
   # These three switches only enable features: false skips, it does not disable.
-  spi: false
-  i2c: false
+  # spi: true
+  # i2c: true
   # Enables gpio-shutdown AND reroutes I2C1 to pins 44/45; requires matching wiring.
-  power_toggle: false
-  # Replace [] with exact config.txt lines to enable, for example:
+  # power_toggle: true
+  # Supply exact config.txt lines to enable, for example:
   # custom_config:
   #   - "dtparam=audio=on"
-  custom_config: []
-  # Replace {} with a mapping of rule filenames to inline rule text, for example:
+  # custom_config: []  # Clears an inherited list; omit to inherit it.
+  # Supply a mapping of rule filenames to inline rule text, for example:
   # udev:
   #   "99-usb-serial.rules": |
   #     SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", SYMLINK+="uartusb", GROUP="dialout", MODE="0660"
-  udev: {}
+  # udev: {}  # Adds no rules; existing inherited mappings still merge.
 
-serialport:
+# serialport:
   # user: pi  # Optional override for hardware_uart's dialout group membership.
-  # These settings are used only by the serial_ports recipe or manual selection.
-  enable_uart: true
-  bluetooth: false  # false disables Bluetooth; true moves it to the mini-UART.
-  console: false    # false frees the serial port from the Linux login console.
-  baudrate: 115200  # Serial login-console speed; not your application's baudrate.
+  # Used whenever the corresponding core serialport operations are selected.
+  # enable_uart: true
+  # bluetooth: false  # false disables Bluetooth; true moves it to the mini-UART.
+  # console: false    # false frees the serial port from the Linux login console.
+  # baudrate: 115200  # Serial login-console speed; not your application's baudrate.
 
-rtc:
+# rtc:
   # Example external RTC and BCM GPIO wiring; change these to match your board.
   # Supported device choices: ds1307, ds3231, pcf8523, mcp7941x.
-  device: "mcp7941x"
-  addr: "0x6f"  # Quote hex addresses. The other listed devices default to "0x68".
-  sdapin: 22
-  sclpin: 23
-  # Omit device to select it interactively; omit addr to use its default address.
+  # device: "mcp7941x"
+  # addr: "0x6f"  # Quote hex addresses. The other listed devices default to "0x68".
+  # sdapin: 22
+  # sclpin: 23
+  # If no layer supplies a device, the RTC operation prompts for it.
+  # Omitted root settings inherit plugin values, including address and GPIO pins.
   # Also configures Chrony and hwclock.
 
 splashscreen:
   image_path: ""  # Prompt for a local PNG, e.g. /absolute/path/to/splash.png.
+  # Configured relative paths start at the plugin directory for plugin settings,
+  # or the supplying config's directory for core/root settings. Root config
+  # symlinks use the builder directory. Prompted paths use the working directory.
+  # Example in a plugin: image_path: resources/splash.png
+  # Comment out this whole section to inherit a plugin's splash image.
   # The operation stages a Plymouth theme and a first-boot setup service.
 
 kiosk:
@@ -206,6 +234,14 @@ orchestrations:
   # Select one recipe in install.py. Entries run in the order listed.
   # In a combined recipe, put partition work first and read-only setup last.
   # First-boot setup removes the hold marker and reboots automatically.
+  # Core and plugin recipes are inherited; you need not repeat them here.
+  # Recipes are mappings: redeclaring a recipe merges its module entries, while
+  # each module's operation list replaces the inherited list for that module.
+  # Registering a plugin above makes its operations/recipes available but does
+  # not run them. For a fictional myplugin providing an install operation:
+  # install_myplugin:
+  #   packages: [apt]  # Include pip too only for global Python dependencies.
+  #   myplugin: [install]
 
   # Overrides the built-in recipe; keeps the existing pi account name.
   basic_pi:

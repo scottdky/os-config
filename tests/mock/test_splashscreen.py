@@ -3,6 +3,37 @@ from pathlib import Path
 from core.splashscreen import SplashscreenOperation
 from lib.managers.base import CommandResult
 from lib.operations import OperationAbortedError
+from lib.config import ConfigSnapshot, ConfigSource
+
+
+@pytest.mark.parametrize('root_override, expected', [
+    (None, '/plugins/myplugin/resources/splash.png'),
+    ('images/custom.png', '/builder/images/custom.png'),
+    ('/shared/custom.png', '/shared/custom.png'),
+])
+def test_configured_image_source(mock_manager, monkeypatch, tmp_path, root_override, expected):
+    monkeypatch.chdir(tmp_path)
+    sources = [ConfigSource('/plugins/myplugin/resources/config.yaml', 'plugin',
+                            {'splashscreen': {'image_path': 'resources/splash.png'}},
+                            'myplugin', '/plugins/myplugin')]
+    root = {} if root_override is None else {'splashscreen': {'image_path': root_override}}
+    sources.append(ConfigSource('/builder/config.yaml', 'root', root))
+    result = SplashscreenOperation().gather_config(mock_manager, configSnapshot=ConfigSnapshot(sources))
+    assert result['image_path'] == expected
+
+
+def test_prompted_relative_image_keeps_working_directory(mock_manager, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'chosen.png').write_bytes(b'example')
+    monkeypatch.setattr('builtins.input', lambda _: 'chosen.png')
+    snapshot = ConfigSnapshot([
+        ConfigSource('/plugins/myplugin/config.yaml', 'plugin',
+                     {'splashscreen': {'image_path': 'resources/splash.png'}},
+                     'myplugin', '/plugins/myplugin'),
+        ConfigSource('/builder/config.yaml', 'root', {'splashscreen': {'image_path': ''}}),
+    ])
+    result = SplashscreenOperation().gather_config(mock_manager, configSnapshot=snapshot)
+    assert result['image_path'] == 'chosen.png'
 
 def test_splashscreen_prompt_missing(mock_manager, monkeypatch):
     op = SplashscreenOperation()
