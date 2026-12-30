@@ -261,10 +261,23 @@ There is no separate finalization menu step. The selected setup operations
 register their first-boot services and create `/etc/os-config/hold-deployment`.
 This file holds Scale and the kiosk, not the setup services.
 
-On the first boot, the final partition expands, splash setup installs Plymouth
-(the splash display software) and rebuilds the boot images, and read-only setup
-saves the mount settings. Only selected operations run. Network access is needed
-for splash package installation. The custom splash is available on the next boot.
+Plymouth (the splash display software) is installed during the image/SD-card build,
+using the builder's network access. On the first boot, the final partition expands,
+splash setup selects the theme and rebuilds the boot images, and read-only setup
+saves the mount settings. Only selected operations run. These setup tasks require
+no internet access or working Wi-Fi connection. The custom splash is available on
+the next boot.
+
+During offline Plymouth installation, the builder temporarily sets
+`update_initramfs=no` in the target image's `/etc/initramfs-tools/update-initramfs.conf`.
+This prevents package setup from rebuilding the boot image using host hardware.
+The original file is restored even if package installation fails. No host `/sys`
+mount is added; the explicit rebuild runs on the Pi during first boot.
+
+To verify offline completion, boot a fresh prepared card without Ethernet or a
+working Wi-Fi connection. It should complete setup, reboot automatically, and
+start the local kiosk/application with root read-only. This offline test remains
+necessary even if the same sequence has already passed with networking available.
 
 `os-config-first-boot.service` requires the registered tasks to succeed, then
 removes the hold file and requests a reboot. A temporary file in `/run` keeps

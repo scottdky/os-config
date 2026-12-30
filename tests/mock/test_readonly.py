@@ -219,10 +219,13 @@ def test_first_boot_readonly_stops_on_write_failure(failedPath):
         with pytest.raises(OSError, match='write failed'):
             enable_ro_fs.enable_ro()
 
-    assert runMock.call_args_list == [
+    expectedCalls = [
         call(['systemctl', 'is-failed', '--quiet', 'splashscreen_install.service'], check=False),
         call(['systemctl', 'is-failed', '--quiet', 'os-config-expand.service'], check=False),
     ]
+    if failedPath != '/etc/fstab':
+        expectedCalls.append(call(['systemctl', 'daemon-reload'], check=True))
+    assert runMock.call_args_list == expectedCalls
 
 
 def test_first_boot_readonly_stops_after_splash_failure():
@@ -282,6 +285,25 @@ def test_readonly_transition_disables_service_without_rebooting(failedStep, caps
             assert 'Read-only boot settings saved.' in capsys.readouterr().out
     assert not any('reboot' in command for command in commands)
     assert not any(command[0] == 'mount' for command in commands)
+
+
+def test_first_boot_reload_failure_keeps_setup_pending():
+    # Even an already-written fstab needs a reload when retrying failed setup.
+    fileMock = mock_open(read_data='PARTUUID=root / ext4 ro,noatime 0 1\n')
+    commands = []
+    def run(command, **kwargs):
+        commands.append(command)
+        if command == ['systemctl', 'daemon-reload']:
+            raise subprocess.CalledProcessError(1, command)
+        return SimpleNamespace(returncode=1)
+
+    with patch.object(enable_ro_fs, 'open', fileMock, create=True), \
+         patch.object(enable_ro_fs.subprocess, 'run', side_effect=run):
+        with pytest.raises(subprocess.CalledProcessError):
+            enable_ro_fs.enable_ro()
+    assert commands[-1] == ['systemctl', 'daemon-reload']
+    assert ['systemctl', 'disable', 'enable-ro-fs.service'] not in commands
+    fileMock().writelines.assert_not_called()
 
 
 def test_readonly_boot_settings_remove_conflicting_rw_flags():

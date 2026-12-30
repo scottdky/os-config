@@ -120,6 +120,29 @@ class SplashscreenOperation(OperationBase):
 
         return {self.IMAGE_PATH: imagePath}
 
+    def _install_packages(self, mgr: BaseManager) -> None:
+        """Install Plymouth, deferring image boot-file updates to the actual Pi."""
+        configPath = '/etc/initramfs-tools/update-initramfs.conf'
+        offline = mgr.is_os_image()
+        original = None
+        if offline and mgr.exists(configPath):
+            original = mgr.run_or_raise(f'cat -- {configPath}', sudo=True).stdout
+
+        try:
+            if offline:
+                # Package post-install scripts otherwise inspect /sys to rebuild
+                # initramfs. Keep /sys unmounted and suppress only that update.
+                mgr.write_managed_file(configPath, (original or '') + '\nupdate_initramfs=no\n')
+            for package in ('plymouth', 'plymouth-themes'):
+                mgr.install_pkg(package)
+        finally:
+            if offline:
+                # Restore even on package failure; first boot must be able to rebuild.
+                if original is None:
+                    mgr.run_or_raise(f'rm -f -- {configPath}', sudo=True)
+                else:
+                    mgr.write_managed_file(configPath, original)
+
     def apply(self, mgr: BaseManager, configs: dict[str, Any]) -> OperationLogRecord:
         """Apply splash screen changes.
 
@@ -131,6 +154,9 @@ class SplashscreenOperation(OperationBase):
             OperationLogRecord: Splashscreen operation record.
         """
         imagePathStr = str(configs.get(self.IMAGE_PATH, ''))
+
+        # Download packages during installation, never during the Pi's first boot.
+        self._install_packages(mgr)
 
         # 1. Update config.txt to disable rainbow color splash
         configPath = mgr.get_boot_file_path('config.txt')
@@ -188,7 +214,7 @@ splash_sprite.SetY(Window.GetHeight() / 2 - splash_image.GetHeight() / 2);
 """
         mgr.write_file(f"{self.THEME_DIR}/{self.THEME_NAME}.script", plymouthScript, sudo=True)
 
-        # 5. Install first-boot service to reliably run apt-get and update-initramfs on hardware
+        # 5. Register the theme and rebuild initramfs on hardware, without downloads.
         print("Staging first-boot service to register Plymouth...")
         srcScript = Path(__file__).resolve().parent / 'resources' / 'splashscreen_install.sh'
         srcService = Path(__file__).resolve().parent / 'resources' / 'splashscreen_install.service'

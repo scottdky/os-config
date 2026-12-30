@@ -48,6 +48,9 @@ def enable_ro() -> None:
         print(f"Error modifying fstab: {e}")
         raise
 
+    # Refresh systemd's generated mount units, including on a retry after a write.
+    subprocess.run(['systemctl', 'daemon-reload'], check=True)
+
     # 2. Append ro and noswap to cmdline.txt
     print("Updating cmdline.txt...")
     for cmd_path in ["/boot/firmware/cmdline.txt", "/boot/cmdline.txt"]:

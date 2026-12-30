@@ -3,12 +3,7 @@
 set -e
 
 echo "Starting Plymouth Splashscreen initialization..."
-export DEBIAN_FRONTEND=noninteractive
-
-# Update and install tools
-apt-get update
-apt-get install -y plymouth plymouth-themes
-
+# Packages were installed while building the image; no network is needed here.
 # Select the theme Plymouth includes in the boot image.
 THEME_DIR="/usr/share/plymouth/themes/custom-splash"
 

@@ -82,6 +82,9 @@ def test_splashscreen_apply(mock_manager, monkeypatch):
     record = op.apply(mock_manager, {'image_path': '/fake/host/path.png'})
 
     assert record.changed is True
+    for package in ('plymouth', 'plymouth-themes'):
+        assert any(f'apt-get install -y {package}' == command.split('DEBIAN_FRONTEND=noninteractive ')[-1]
+                   for command, _ in mock_manager.run_history)
 
     # Verify cmdline was updated
     cmdline = mock_manager.read_file('/boot/firmware/cmdline.txt')
@@ -100,3 +103,92 @@ def test_splashscreen_apply(mock_manager, monkeypatch):
     # Verify install script and service were deployed
     assert mock_manager.exists('/usr/local/bin/splashscreen_install.sh')
     assert mock_manager.exists('/etc/systemd/system/splashscreen_install.service')
+
+
+def test_package_failure_stops_before_first_boot_is_staged(mock_manager, monkeypatch):
+    def fail_install(package):
+        raise RuntimeError('Package download failed')
+    monkeypatch.setattr(mock_manager, 'install_pkg', fail_install)
+    with pytest.raises(RuntimeError, match='Package download failed'):
+        SplashscreenOperation().apply(mock_manager, {'image_path': '/example.png'})
+    assert not mock_manager.exists('/etc/systemd/system/splashscreen_install.service')
+
+
+@pytest.mark.parametrize('failure', [None, 'plymouth', 'plymouth-themes'])
+@pytest.mark.parametrize('original', ['# Keep this comment\nupdate_initramfs=all\n', None])
+def test_offline_packages_restore_initramfs_setting(mock_manager, monkeypatch, failure, original):
+    config = '/etc/initramfs-tools/update-initramfs.conf'
+    target = Path(mock_manager.tmp_path) / config.lstrip('/')
+    monkeypatch.setattr(mock_manager, 'is_os_image', lambda: True)
+    if original is not None:
+        mock_manager.write_managed_file(config, original, mode='0600')
+
+    # Run only the removal against the temporary target; never the host config.
+    run = mock_manager.run
+    def run_command(command, sudo=False):
+        if command == f'rm -f -- {config}':
+            target.unlink(missing_ok=True)
+            return CommandResult('', '', 0)
+        return run(command, sudo)
+    monkeypatch.setattr(mock_manager, 'run', run_command)
+
+    packages = []
+    def install(package):
+        packages.append(package)
+        assert target.read_text() == (original or '') + '\nupdate_initramfs=no\n'
+        if package == failure:
+            raise RuntimeError('Package setup failed')
+        return True
+    monkeypatch.setattr(mock_manager, 'install_pkg', install)
+
+    if failure:
+        with pytest.raises(RuntimeError, match='Package setup failed'):
+            SplashscreenOperation()._install_packages(mock_manager)
+    else:
+        SplashscreenOperation()._install_packages(mock_manager)
+        assert packages == ['plymouth', 'plymouth-themes']
+    if original is None:
+        assert not target.exists()
+    else:
+        assert target.read_text() == original
+        assert target.stat().st_mode & 0o777 == 0o600
+    assert not any('mount ' in command for command, _ in mock_manager.run_history)
+
+
+def test_live_package_install_does_not_suppress_initramfs(mock_manager, monkeypatch):
+    config = '/etc/initramfs-tools/update-initramfs.conf'
+    mock_manager.write_file(config, 'update_initramfs=yes\n')
+    def install(package):
+        assert mock_manager.read_file(config) == 'update_initramfs=yes\n'
+        return False
+    monkeypatch.setattr(mock_manager, 'install_pkg', install)
+    SplashscreenOperation()._install_packages(mock_manager)
+
+
+def test_first_boot_splash_runs_without_package_downloads(tmp_path):
+    import os
+    import subprocess
+
+    # Stand-ins allow theme setup and service disabling, but reject any apt call.
+    log = tmp_path / 'commands'
+    tools = tmp_path / 'bin'
+    tools.mkdir()
+    for name in ('plymouth-set-default-theme', 'systemctl', 'apt-get'):
+        command = tools / name
+        command.write_text('#!/bin/sh\nprintf "%s\\n" "' + name + ' $*" >> "$COMMAND_LOG"\n'
+                           + ('exit 99\n' if name == 'apt-get' else 'exit 0\n'))
+        command.chmod(0o755)
+    theme = tmp_path / 'theme'
+    theme.mkdir()
+    (theme / 'custom-splash.plymouth').touch()
+    resources = Path(__file__).resolve().parents[2] / 'core/resources'
+    script = (resources / 'splashscreen_install.sh').read_text().replace(
+        '/usr/share/plymouth/themes/custom-splash', str(theme))
+    result = subprocess.run(['/bin/bash', '-e'], input=script, text=True, capture_output=True,
+                            env={**os.environ, 'PATH': str(tools), 'COMMAND_LOG': str(log)})
+    assert result.returncode == 0, result.stderr
+    assert log.read_text().splitlines() == [
+        'plymouth-set-default-theme -R custom-splash',
+        'systemctl disable splashscreen_install.service',
+    ]
+    assert 'network-online.target' not in (resources / 'splashscreen_install.service').read_text()
