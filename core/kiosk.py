@@ -3,10 +3,11 @@
 
 Configures Raspberry Pi OS to boot into a Wayland-based Kiosk mode using
 Cage and Chromium. It sets up the required packages and configures the kiosk
-startup service. The mouse cursor remains visible.
+startup service. A transparent cursor theme hides the mouse pointer.
 """
 import sys
 import shlex
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -65,7 +66,6 @@ class KioskOperation(OperationBase):
         packages = [
             'cage',
             'chromium',
-            # 'xcursor-transparent-theme',
             'git',
             'libavahi-compat-libdnssd1',
             'python3-pip',
@@ -94,6 +94,34 @@ class KioskOperation(OperationBase):
         base_path = Path(__file__).resolve().parent
         kiosk_service_src = base_path / 'resources' / 'kiosk.service'
         kiosk_service_tgt = '/etc/systemd/system/kiosk.service'
+
+        # Bundle a transparent cursor instead of depending on an X11 cursor hider.
+        theme = '/usr/local/share/icons/os-config-transparent'
+        changed |= mgr.ensure_directory(f'{theme}/cursors', owner=mgr.resolve_user('root'), mode='0755')
+        changed |= mgr.write_managed_file(f'{theme}/index.theme',
+                                         '[Icon Theme]\nName=OS Config Transparent\n',
+                                         owner='root', mode='0644')
+        cursor = base_path / 'resources' / 'transparent.cursor'
+        cursorTarget = f'{theme}/cursors/left_ptr'
+        checksum = hashlib.sha256(cursor.read_bytes()).hexdigest()
+        current = mgr.run_or_raise(f'sha256sum {cursorTarget}', sudo=True).stdout if mgr.exists(cursorTarget) else ''
+        if not current.startswith(checksum + ' '):
+            mgr.put(str(cursor), cursorTarget, sudo=True)
+            mgr.run_or_raise(f'chown root:root {cursorTarget}', sudo=True)
+            mgr.run_or_raise(f'chmod 0644 {cursorTarget}', sudo=True)
+            changed = True
+
+        # Chromium and Cage use different names for pointer shapes; hide them all.
+        names = ('default arrow top_left_arrow pointer hand hand1 hand2 text xterm vertical-text '
+                 'crosshair cross wait watch progress left_ptr_watch help question_arrow '
+                 'move fleur all-scroll grab grabbing openhand closedhand not-allowed forbidden '
+                 'no-drop copy alias dnd-copy dnd-link dnd-none context-menu cell zoom-in zoom-out '
+                 'e-resize w-resize n-resize s-resize ne-resize nw-resize se-resize sw-resize '
+                 'ew-resize ns-resize nesw-resize nwse-resize col-resize row-resize '
+                 'sb_h_double_arrow sb_v_double_arrow size_all size_hor size_ver '
+                 'size_bdiag size_fdiag top_side bottom_side left_side right_side '
+                 'top_left_corner top_right_corner bottom_left_corner bottom_right_corner')
+        mgr.run_or_raise(f'cd {theme}/cursors && for name in {names}; do ln -sf left_ptr "$name"; done', sudo=True)
 
         startkiosk_script_src = base_path / 'resources' / 'startkiosk.sh'
         startkiosk_script_tgt = f'{target_scripts_dir}/startkiosk.sh'

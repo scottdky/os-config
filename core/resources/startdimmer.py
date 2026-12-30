@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 CONFIG = Path.home() / ".config/kiosk/dimmer.json"
+BACKLIGHTS = Path('/sys/class/backlight')
 DEFAULTS = (15, 300)
 child = None
 last_error = None
@@ -44,7 +45,7 @@ def read_settings():
 def restore_brightness():
     try:
         subprocess.run(
-            ["/usr/bin/brightnessctl", "set", "100%"],
+            ["/usr/bin/brightnessctl", "--class=backlight", "set", "100%"],
             check=True,
             timeout=5,
         )
@@ -75,11 +76,11 @@ def apply_settings(settings):
         return
 
     # Keep at least one hardware brightness step so the screen stays recoverable.
-    dim_command = "/usr/bin/brightnessctl --min-value=1 set {}%".format(brightness)
+    dim_command = "/usr/bin/brightnessctl --class=backlight --min-value=1 set {}%".format(brightness)
     child = subprocess.Popen([
         "/usr/bin/swayidle", "-w",
         "timeout", str(timeout), dim_command,
-        "resume", "/usr/bin/brightnessctl set 100%",
+        "resume", "/usr/bin/brightnessctl --class=backlight set 100%",
     ])
 
 
@@ -89,6 +90,11 @@ def terminate(signum, frame):
 
 signal.signal(signal.SIGTERM, terminate)
 signal.signal(signal.SIGINT, terminate)
+
+# HDMI monitors generally expose no backlight here. Never fall back to Pi LEDs.
+if not BACKLIGHTS.exists() or not any(BACKLIGHTS.iterdir()):
+    log('No backlight device found; screen dimming is unavailable.')
+    sys.exit(0)
 
 try:
     active_settings = read_settings() or DEFAULTS
@@ -112,4 +118,3 @@ except (OSError, RuntimeError) as error:
 finally:
     stop_dimmer()
     restore_brightness()
-

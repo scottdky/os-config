@@ -13,6 +13,12 @@ SCRIPT = Path(__file__).resolve().parents[2] / 'core/resources/startdimmer.py'
 
 @pytest.fixture
 def dimmerRuntime(tmp_path, monkeypatch):
+    original_iterdir = Path.iterdir
+    original_exists = Path.exists
+    monkeypatch.setattr(Path, 'iterdir', lambda p: iter([Path('/sys/class/backlight/test')])
+                        if str(p) == '/sys/class/backlight' else original_iterdir(p))
+    monkeypatch.setattr(Path, 'exists', lambda p: True
+                        if str(p) == '/sys/class/backlight' else original_exists(p))
     config = tmp_path / '.config/kiosk/dimmer.json'
     config.parent.mkdir(parents=True)
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
@@ -48,12 +54,12 @@ def test_settings_reload_invalid_read_and_disable(dimmerRuntime, monkeypatch):
     commands = [entry.args[0] for entry in launch.call_args_list]
     assert commands == [
         ['/usr/bin/swayidle', '-w', 'timeout', '300',
-         '/usr/bin/brightnessctl --min-value=1 set 15%', 'resume', '/usr/bin/brightnessctl set 100%'],
+         '/usr/bin/brightnessctl --class=backlight --min-value=1 set 15%', 'resume', '/usr/bin/brightnessctl --class=backlight set 100%'],
         ['/usr/bin/swayidle', '-w', 'timeout', '120',
-         '/usr/bin/brightnessctl --min-value=1 set 25%', 'resume', '/usr/bin/brightnessctl set 100%'],
+         '/usr/bin/brightnessctl --class=backlight --min-value=1 set 25%', 'resume', '/usr/bin/brightnessctl --class=backlight set 100%'],
     ]
     assert child.terminate.call_count == 2
-    brightness.assert_called_with(['/usr/bin/brightnessctl', 'set', '100%'], check=True, timeout=5)
+    brightness.assert_called_with(['/usr/bin/brightnessctl', '--class=backlight', 'set', '100%'], check=True, timeout=5)
 
 
 @pytest.mark.parametrize('content', [None, '{}', 'not json',
@@ -68,7 +74,7 @@ def test_missing_or_invalid_startup_config_uses_defaults(dimmerRuntime, monkeypa
     monkeypatch.setattr('time.sleep', Mock(side_effect=SystemExit(0)))
     with pytest.raises(SystemExit):
         runpy.run_path(str(SCRIPT), run_name='__main__')
-    assert launch.call_args.args[0][3:5] == ['300', '/usr/bin/brightnessctl --min-value=1 set 15%']
+    assert launch.call_args.args[0][3:5] == ['300', '/usr/bin/brightnessctl --class=backlight --min-value=1 set 15%']
     child.terminate.assert_called_once()
 
 
@@ -81,4 +87,15 @@ def test_swayidle_failure_is_reported(dimmerRuntime, monkeypatch, capsys):
         runpy.run_path(str(SCRIPT), run_name='__main__')
     assert result.value.code == 1
     assert 'swayidle exited with status 1' in capsys.readouterr().err
-    brightness.assert_called_with(['/usr/bin/brightnessctl', 'set', '100%'], check=True, timeout=5)
+    brightness.assert_called_with(['/usr/bin/brightnessctl', '--class=backlight', 'set', '100%'], check=True, timeout=5)
+
+
+def test_no_backlight_does_not_touch_leds(dimmerRuntime, monkeypatch, capsys):
+    config, child, launch, brightness = dimmerRuntime
+    monkeypatch.setattr(Path, 'iterdir', lambda p: iter([]))
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(SCRIPT), run_name='__main__')
+    assert result.value.code == 0
+    launch.assert_not_called()
+    brightness.assert_not_called()
+    assert 'No backlight device found' in capsys.readouterr().err

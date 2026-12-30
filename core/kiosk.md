@@ -29,6 +29,11 @@ root-owned. The rendered service uses the selected username and `/run/user/<UID>
 and the startup script uses the selected home. No desktop UID is copied into the image.
 Screen dimmer adds the same account to `video` only when membership is missing.
 
+The installer supplies a transparent cursor theme used only by `kiosk.service`.
+It hides the pointer, including when a maintenance mouse is connected. The small
+bundled Xcursor asset needs no X11 server or cursor-hiding background process.
+Cursor hiding still needs verification on the target Cage/Chromium installation.
+
 ## Screen dimmer settings
 
 `kiosk.screendimmer` installs `startdimmer.py` under the selected user's
@@ -45,7 +50,11 @@ this file on a read-only root filesystem.
 
 The kiosk launcher starts the Python script in the background. If `swayidle`
 exits unexpectedly, the script logs the failure and exits; restart kiosk to start
-the dimmer again. Touch wake-up and backlight access still require Pi testing.
+the dimmer again. Brightness commands select only the `backlight` device class,
+never the Pi's LEDs. With no backlight device, the script logs a message and exits
+without changing brightness. HDMI dimming is not implemented by this method.
+Test idle dimming and touch wake-up with the Raspberry Pi 7-inch DSI display;
+testing so far used HDMI and therefore did not validate DSI backlight control.
 
 ## Implementing the Webserver Plugin
 

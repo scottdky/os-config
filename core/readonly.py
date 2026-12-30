@@ -316,6 +316,16 @@ fi
         try:
             targetUser = mgr.resolve_user(configs.get('user'))
             changed |= self._setup_swap(mgr)
+            # Disable cloud-init - OS Builder handles provisioning; cloud-init must not repeat it.
+            changed |= mgr.write_managed_file('/etc/cloud/cloud-init.disabled', '', owner='root', mode='0644')
+
+            # Disable automatic package maintenance timers
+            for timer in ('apt-daily.timer', 'apt-daily-upgrade.timer'):
+                if mgr.systemd_is_enabled(timer, sudo=True):
+                    if not mgr.systemd_disable(timer, targetName='timers.target', sudo=True):
+                        raise RuntimeError(f'Could not disable {timer}.')
+                    changed = True
+
             changed |= self._setup_packages(mgr)
             changed |= self._setup_symlinks(mgr, targetUser)
             changed |= self._setup_fstab(mgr)

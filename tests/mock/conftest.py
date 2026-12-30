@@ -2,6 +2,7 @@ import os
 import shutil
 import shlex
 import stat
+from pathlib import Path
 import pytest
 from lib.managers.base import BaseManager, CommandResult
 
@@ -51,6 +52,12 @@ class MockManager(BaseManager):
         if command in self.mock_run_results:
             return self.mock_run_results[command]
         args = shlex.split(command)
+        if args and args[0] == 'sha256sum':
+            import hashlib
+            path = Path(self._resolve_path(args[-1]))
+            if not path.exists():
+                return CommandResult('', 'No such file', 1)
+            return CommandResult(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + args[-1], '', 0)
         if args[:2] == ['getent', 'passwd']:
             account = self.accounts.get(args[2], '') if len(args) > 2 else '\n'.join(self.accounts.values())
             return CommandResult(account, '', 0 if account else 2)
@@ -90,6 +97,9 @@ class MockManager(BaseManager):
             return CommandResult('', '', 0 if args[-1] in self.enabledServices else 1)
         if args[:2] == ['systemctl', 'enable']:
             self.enabledServices.add(args[-1])
+            return CommandResult('', '', 0)
+        if args[:2] == ['systemctl', 'disable']:
+            self.enabledServices.discard(args[-1])
             return CommandResult('', '', 0)
 
         # Read only within the temporary mock target, including quoted paths.

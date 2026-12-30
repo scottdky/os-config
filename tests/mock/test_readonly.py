@@ -14,6 +14,7 @@ from lib.managers.base import CommandResult
 def test_readonly_operation(mock_manager):
     mock_manager.is_os_image = lambda: True
     mock_manager.is_raspi_os = lambda: True
+    mock_manager.enabledServices.update({'apt-daily.timer', 'apt-daily-upgrade.timer'})
 
     # Create some files it expects to configure/test
     mock_manager.write_file('/boot/firmware/cmdline.txt', 'console=tty1 rootwait resize\n')
@@ -53,6 +54,9 @@ def test_readonly_operation(mock_manager):
     assert record.changed is True
     assert not record.errors
     assert 'automatic first-boot' in record.currentState
+    assert mock_manager.exists('/etc/cloud/cloud-init.disabled')
+    for timer in ('apt-daily.timer', 'apt-daily-upgrade.timer'):
+        assert (f'systemctl disable {timer}', True) in mock_manager.run_history
 
     # Stage automatic read-only setup while applications remain held.
     assert mock_manager.exists(DEPLOYMENT_HOLD_PATH)

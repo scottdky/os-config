@@ -3,6 +3,32 @@ from core.kiosk import KioskOperation, ScreenDimmerOperation
 from lib.managers.base import CommandResult
 from pathlib import Path
 
+
+def test_transparent_cursor_can_be_loaded():
+    """Check the bundled binary with the real cursor loader when available."""
+    import ctypes
+    import ctypes.util
+    library = ctypes.util.find_library('Xcursor')
+    if library is None:
+        pytest.skip('libXcursor is not installed on the test host')
+
+    class Image(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint32) for name in
+                    ('version', 'size', 'width', 'height', 'xhot', 'yhot', 'delay')] + [
+                        ('pixels', ctypes.POINTER(ctypes.c_uint32))]
+
+    loader = ctypes.CDLL(library)
+    loader.XcursorFilenameLoadImage.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    loader.XcursorFilenameLoadImage.restype = ctypes.POINTER(Image)
+    loader.XcursorImageDestroy.argtypes = [ctypes.POINTER(Image)]
+    cursor = loader.XcursorFilenameLoadImage(b'core/resources/transparent.cursor', 24)
+    assert cursor
+    try:
+        assert (cursor.contents.width, cursor.contents.height) == (1, 1)
+        assert cursor.contents.pixels[0] == 0
+    finally:
+        loader.XcursorImageDestroy(cursor)
+
 def test_kiosk_operation(mock_manager):
     # Setup compatibility flags
     mock_manager.is_os_image = lambda: True
@@ -36,7 +62,8 @@ def test_kiosk_operation(mock_manager):
     assert record.changed is True
     assert not record.errors
     assert mock_manager.read_file("/etc/systemd/system/kiosk.service") == kiosk_service_data
-    assert 'XCURSOR_THEME' not in kiosk_service_data
+    assert 'XCURSOR_THEME=os-config-transparent' in kiosk_service_data
+    assert (Path(mock_manager.tmp_path) / 'usr/local/share/icons/os-config-transparent/cursors/left_ptr').read_bytes() == (base_path / 'transparent.cursor').read_bytes()
     assert mock_manager.read_file("/home/pi/bin/scripts/loading.html") == loading_spinner_data
     assert mock_manager.read_file("/home/pi/bin/scripts/startkiosk.sh") == startkiosk_data
     assert any('systemctl enable kiosk.service' in cmd for cmd, _ in mock_manager.run_history)
@@ -55,6 +82,10 @@ def test_kiosk_operation(mock_manager):
     # Because we mocked run above but not put, put still writes.
     # Let's override run so dpkg-query returns installed
     def mock_run_installed(command, sudo=False):
+        if command.startswith('sha256sum '):
+            import hashlib
+            digest = hashlib.sha256((base_path / 'transparent.cursor').read_bytes()).hexdigest()
+            return CommandResult(digest + '  ' + command.split()[-1], '', 0)
         if command.startswith("dpkg-query -W -f='${Status}'"):
             if 'xserver-xorg' in command or 'xinit' in command:
                 return CommandResult("", "", 0) # Not installed
@@ -109,6 +140,10 @@ def test_screen_dimmer_operation(mock_manager):
 
     # Idempotency
     def mock_run_installed(command, sudo=False):
+        if command.startswith('sha256sum '):
+            import hashlib
+            digest = hashlib.sha256((base_path / 'transparent.cursor').read_bytes()).hexdigest()
+            return CommandResult(digest + '  ' + command.split()[-1], '', 0)
         if command.startswith("dpkg-query -W -f='${Status}'"):
             return CommandResult("install ok installed", "", 0)
         return original_run(command, sudo)
